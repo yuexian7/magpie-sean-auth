@@ -1,0 +1,61 @@
+{
+  "name": "magpie-sean-auth",
+  "version": "0.1.0",
+  "description": "Sean AI（肖恩AI，go.toter.me）订阅：账号密码、浏览器或 API Key 登录，固定额度 + 今日签到额度双段用量卡，开卡显示 ∞，额度按 4000:1 折美元，并标明每档额度能用哪些模型。",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "browser.mjs",
+    "api.mjs",
+    "models.mjs",
+    "catalog.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "magpie-plugin",
+    "sean",
+    "seanai",
+    "xiaoen",
+    "toter",
+    "new-api"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yuexian7/magpie-sean-auth.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "magpie": {
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiPjxkZWZzPjxsaW5lYXJHcmFkaWVudCBpZD0iZyIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiIHgxPSI0MTEiIHkxPSI3ODUiIHgyPSI2MTkiIHkyPSIyMjIiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI0RFNjg5QSIvPjxzdG9wIG9mZnNldD0iLjI1IiBzdG9wLWNvbG9yPSIjRUE4MkFBIi8+PHN0b3Agb2Zmc2V0PSIuNSIgc3RvcC1jb2xvcj0iI0Y4QTlDMyIvPjxzdG9wIG9mZnNldD0iLjc1IiBzdG9wLWNvbG9yPSIjRkRDQ0Q4Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjRkRFOEU5Ii8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHBhdGggZmlsbD0idXJsKCNnKSIgZmlsbC1ydWxlPSJldmVub2RkIiBkPSJNMzQxLjM5IDgwNi4wM0MzMzYuMjAgODA0LjI0IDMzNi4zMyA4MDUuMDkgMzM2LjMzIDc3NC41MkMzMzYuMzMgNzQzLjM5IDMzNi41NiA3NDQuNTAgMzMwLjAwIDc0My41MEMzMDIuNjkgNzM5LjM1IDI4MC40OSA3MjcuMzQgMjYzLjA5IDcwNy4zMUMyNTcuOTEgNzAxLjM1IDI2MC45NSA3MDEuODcgMjMwLjUwIDcwMS44MEMyMDMuNTAgNzAxLjc0IDIwMC43MSA3MDEuNjQgMTg2LjUwIDcwMC4xNEM4OS41MSA2ODkuOTUgNjUuMzAgNjQ0LjA4IDEyOC42OCA1OTAuNjFDMTMwLjc4IDU4OC44NCAxMzQuNDUgNTg1LjcxIDEzNi44MyA1ODMuNjZDMTUwLjE0IDU3Mi4xOSAxODkuMDAgNTQ4LjMxIDE4OS4wMCA1NTEuNjBDMTg5LjAwIDU1MS45MyAxODcuMTEgNTUzLjcwIDE4NC42NyA1NTUuNjZDMTgzLjY2IDU1Ni40OCAxODEuNzEgNTU4LjEzIDE4MC4zMyA1NTkuMzVDMTc4Ljk2IDU2MC41NiAxNzYuMjYgNTYyLjgxIDE3NC4zMyA1NjQuMzNDMTcyLjQxIDU2NS44NiAxNjkuMDMgNTY4LjcxIDE2Ni44MyA1NzAuNjZDMTY0LjYzIDU3Mi42MCAxNjEuOTMgNTc0LjkyIDE2MC44MyA1NzUuODBDMTQ4Ljc2IDU4NS40NiAxMzUuMzcgNjAwLjU1IDEyOS40MCA2MTEuMjJDMTEzLjkzIDYzOC44NyAxMjUuNjMgNjU4Ljc3IDE2Mi45MiA2NjguMjFDMTczLjkwIDY3MC45OCAxOTEuMzUgNjczLjY2IDE5OC40OCA2NzMuNjdDMjAwLjE0IDY3My42NyAyMDMuOTAgNjczLjg5IDIwNi44MyA2NzQuMTZDMjEzLjI5IDY3NC43NiAyMzUuNzcgNjc0Ljg2IDIzNy43OSA2NzQuMzBDMjQwLjk1IDY3My40MyAyNDEuMzIgNjcxLjY4IDIzOS41MiA2NjYuMDhDMjM4LjA4IDY2MS41OSAyMzYuMDMgNjUyLjEyIDIzNS42NiA2NDguMTdDMjM0LjYzIDYzNy40MiAyMzQuNjAgNjM0Ljk0IDIzNC42MyA1NDUuMTdDMjM0LjY2IDQ4My43OSAyMzQuNzkgNDUyLjY3IDIzNS4wMyA0NDguODNDMjM2LjA1IDQzMi45MiAyNDIuODUgNDExLjQ5IDI1MS43MyAzOTYuMjRDMjU0LjIwIDM5Mi4wMCAyNTQuNDIgMzkwLjgwIDI1NS4zMiAzNzcuMDBDMjU1LjgxIDM2OS41MiAyNTkuOTYgMzQ0LjM0IDI2MS42NSAzMzguNjdDMjYyLjAwIDMzNy40NyAyNjIuNTIgMzM1LjQ4IDI2Mi44MSAzMzQuMjRDMjcwLjk3IDI5OC42OSAyODcuOTMgMjY5LjY1IDMwNS40OSAyNjEuMTVDMzI0Ljc4IDI1MS44MiAzNTQuNTkgMjU5LjUwIDM5NC4xNyAyODMuOTlDMzk2LjczIDI4NS41OCAzOTkuODEgMjg3LjQ2IDQwMS4wMCAyODguMTdDNDA0LjM2IDI5MC4xOCA0MTkuOTEgMzAwLjY1IDQyMi4zMyAzMDIuNTRDNDM0Ljg3IDMxMi4zMiA0MzYuNDEgMzEyLjcwIDQ1Mi4wMCAzMDkuNjdDNDU0LjY2IDMwOS4xNiA0NTcuODEgMzA4LjYzIDQ1OS4wMCAzMDguNTFDNDYwLjE5IDMwOC4zOSA0NjMuMTkgMzA3Ljk0IDQ2NS42NyAzMDcuNTFDNDY4LjE0IDMwNy4wOCA0NzEuMjIgMzA2LjYzIDQ3Mi41MCAzMDYuNTJDNDc3LjMwIDMwNi4xMCA0ODUuMzYgMzA1LjMwIDQ5MS4zMyAzMDQuNjVDNDk2LjY1IDMwNC4wOCA1MDAuOTQgMzAzLjk1IDUyMi4zMyAzMDMuNzRDNTUxLjE0IDMwMy40NSA1NDcuODMuLi4gKGxpbmUgdHJ1bmNhdGVkIHRvIDIwMDAgY2hhcnMp",
+    "name": "Sean AI",
+    "summary": {
+      "en": "Sean AI (肖恩AI, go.toter.me) subscription for Magpie and OpenCode: sign in with your account, in the browser or with an API key, native OpenAI chat through the gateway, a two-part allowance card (a permanent balance plus today's check-in credits), unlimited ∞ while a week/month/quarter or single-model card is active, USD values at 4000 credits = $1, daily check-in, and a model list tagged with which allowance each model runs on.",
+      "zh": "Sean AI（肖恩AI，go.toter.me）订阅：账号密码、浏览器或 API Key 登录，用账号走原生 OpenAI 对话；用量卡分「今日签到额度 + 固定额度」两段，开周卡/月卡/季卡/单模型无限套餐期间显示 ∞，额度按「4000 额度 = 1 美元」折成美元，并标注每档额度能用哪些模型。"
+    },
+    "maxConcurrency": 4,
+    "options": {
+      "referral": true,
+      "error_style": "explain",
+      "quota_per_usd": 4000
+    }
+  },
+  "homepage": "https://github.com/yuexian7/magpie-sean-auth#readme",
+  "bugs": {
+    "url": "https://github.com/yuexian7/magpie-sean-auth/issues"
+  }
+}
