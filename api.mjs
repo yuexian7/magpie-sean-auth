@@ -202,9 +202,12 @@ export function mergeCookies(...lists) {
 }
 
 export async function login(username, password, options = {}) {
+  // remember 让站点把这次登录记成「可信设备」，会话在浏览器关掉之后依然有效。
+  // 站点的登录页自己就带这个参数（界面上叫「记住我 / 自动登录」），
+  // 不传的话拿到的是只在当前浏览器会话里有效的短票，插件第二天就签不了到了。
   const { json, cookies, response } = await sessionCall('/auth/login', {
     method: 'POST',
-    body: { username, password },
+    body: { username, password, remember: true, rememberMe: true },
     query: options.totp ? { totp: options.totp } : undefined,
     fetch: options.fetch,
     signal: options.signal
@@ -261,6 +264,44 @@ export async function signIn(cookie, options = {}) {
 export async function syncQuota(cookie, options = {}) {
   const { json } = await sessionCall('/user/quota/sync', { query: { force: 1 }, cookie, fetch: options.fetch, signal: options.signal })
   return unwrap(json)
+}
+
+// 本月中断、超时与上游审查拦截的额度自动领回。
+// 站点前端两个接口：GET 查有没有可领回的，POST 领掉。
+export async function getCompensation(cookie, options = {}) {
+  const { json } = await sessionCall('/interruption-compensation', { cookie, fetch: options.fetch, signal: options.signal })
+  const data = json?.data && typeof json.data === 'object' ? json.data : json
+  return { ok: json?.success !== false, message: asText(json?.message), data, raw: json }
+}
+
+export async function claimCompensation(cookie, options = {}) {
+  const { json } = await sessionCall('/interruption-compensation', {
+    method: 'POST',
+    cookie,
+    fetch: options.fetch,
+    signal: options.signal
+  })
+  const data = json?.data && typeof json.data === 'object' ? json.data : json
+  return { ok: json?.success !== false, message: asText(json?.message), data, raw: json }
+}
+
+// 从补偿响应里读出「有没有可领的」「领回多少额度」。
+// 站点没公开字段名，所以按常见的几种都认一遍，认不出来就当没有。
+export function compensationAmount(payload) {
+  const src = payload?.data && typeof payload.data === 'object' ? payload.data : payload
+  if (!src || typeof src !== 'object') return 0
+  for (const key of ['amount', 'quota', 'compensation', 'claimable', 'claimableQuota', 'pendingQuota', 'totalQuota', 'total']) {
+    const n = numOr(src[key])
+    if (n > 0) return n
+  }
+  return 0
+}
+
+export function hasCompensation(payload) {
+  const src = payload?.data && typeof payload.data === 'object' ? payload.data : payload
+  if (!src || typeof src !== 'object') return false
+  if (src.available === true || src.claimable === true || src.hasCompensation === true) return true
+  return compensationAmount(src) > 0
 }
 
 export async function getUsageValue(cookie, options = {}) {

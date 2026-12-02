@@ -11,18 +11,21 @@
 //   · 开卡期间     —— 周卡/月卡/季卡/单模型无限卡生效时，额度不消耗，显示 ∞
 import {
   BASE,
-  DEFAULT_QUOTA_PER_USD,
   DASHBOARD,
   GROUPS,
   INVITE_CODE,
   ORIGIN,
   REGISTER_PAGE,
   SeanError,
+  claimCompensation,
+  compensationAmount,
   explain,
   fmt,
+  getCompensation,
   getMe,
   getProducts,
   getUsageValue,
+  hasCompensation,
   isSignInError,
   keyBilling,
   keyModels,
@@ -33,11 +36,9 @@ import {
   money,
   nextSiteDayReset,
   numOr,
-  quotaPerUsd,
   register,
   registerUrl,
-  signIn as siteSignIn,
-  usdOfQuota
+  signIn as siteSignIn
 } from './api.mjs'
 import { NPM, bakedModels, buildModels, mergeLists, quotaScopeOf, toModel } from './models.mjs'
 import { CATALOG } from './catalog.mjs'
@@ -49,8 +50,10 @@ export const PROVIDER_NAME = 'Sean AI'
 const DEFAULTS = {
   referral: true,
   error_style: 'explain',
-  quota_per_usd: DEFAULT_QUOTA_PER_USD,
-  live_pricing: true
+  live_pricing: true,
+  // 本月中断、超时与上游审查拦截的额度自动领回。默认关：它会多打一次站点接口，
+  // 开的人得自己愿意承担。开了之后每次签到顺带核对一次，有就领掉。
+  claim_compensation: false
 }
 
 // 卡种表：cardType → 人话 + 覆盖哪些模型。这张表是站点的 cardType 目录
@@ -85,9 +88,8 @@ function readOptions(input, options) {
     if (!src || typeof src !== 'object') return
     if (typeof src.referral === 'boolean') merged.referral = src.referral
     if (src.error_style === 'raw' || src.error_style === 'explain') merged.error_style = src.error_style
-    const rate = Number(src.quota_per_usd)
-    if (Number.isFinite(rate) && rate > 0) merged.quota_per_usd = rate
     if (typeof src.live_pricing === 'boolean') merged.live_pricing = src.live_pricing
+    if (typeof src.claim_compensation === 'boolean') merged.claim_compensation = src.claim_compensation
   }
   put(options)
   if (input?.magpie?.options && typeof input.magpie.options === 'object') put(input.magpie.options)
@@ -199,57 +201,60 @@ function dateOnly(value) {
 }
 
 /**
- * 把账号数据变成用量卡。核心是三行：
- *   1. 现在用的额度（有卡就是 ∞）
- *   2. 今日签到额度（当天有效）
- *   3. 固定额度（长期保留）
- * 后面再跟套餐详情、各档额度能用的模型范围。
+ * 把账号数据变成用量卡。官网的三句话决定了这张卡长什么样：
+ *   · 签到额度仅当天有效，未使用部分次日清零；
+ *   · 注册 / 邀请 / 兑换得来的固定额度长期保留；
+ *   · 开周/月卡期间不消耗固定额度，到期原样恢复。
+ *
+ * 所以卡上只有三行：总余额、今日签到额度、固定额度。总余额和签到额度各自
+ * 写明「这一部分会重置」——否则看到「总余额 8600」的人会以为整笔都会清零。
+ * 有无限套餐时总余额直接是 ∞，并标出到期时间与适用的模型范围。
  */
-export function buildUsage({ user, usageValue, products, style, quotaPerUsd: rate, now = Date.now() }) {
-  void style
+export function buildUsage({ user, usageValue, compensation, now = Date.now() }) {
+  void usageValue
   const windows = []
   const ent = entitlementOf(user)
   const unlimited = isUnlimited(user)
-  const perUsd = quotaPerUsd(rate)
   const resetsAt = new Date(nextSiteDayReset(now)).toISOString()
 
   const dailyQuota = numOr(user?.dailyQuota)
   const permanentQuota = numOr(user?.permanentQuota)
-  const totalQuota = numOr(user?.quota)
   const signed = user?.hasSignedInToday === true
   const vip = user?.isVip === true && (!user?.vipExpiresAt || Date.parse(String(user.vipExpiresAt)) > now)
 
-  // 1. 主额度：有卡 → ∞，没卡 → 固定额度 + 今日额度
+  // 1. 总余额：有无限套餐就是 ∞（标到期时间 + 适用模型），否则两段之和。
   if (unlimited) {
     const left = daysLeft(ent?.endsAt, now)
-    const label = ent?.cardName || ent?.card?.name || '无限套餐'
     const tail = left === null ? '' : ' · 还剩 ' + left + ' 天'
+    const bits = ['∞ 不限额度' + tail]
+    if (ent?.endsAt) bits.push('到期 ' + dateOnly(ent.endsAt))
     windows.push({
-      name: '当前额度（' + label + '）',
+      name: '总余额',
       unlimited: true,
-      display: '∞ 不限额度' + tail,
-      ...(ent?.endsAt ? { runsOutAt: String(ent.endsAt) } : {}),
+      display: bits.join(' · '),
       balance: 'unlimited',
-      aside: false,
-      models: ent?.card?.models && ent.card.models !== '全模型' ? [ent.card.models] : undefined
+      ...(ent?.endsAt ? { runsOutAt: String(ent.endsAt) } : {}),
+      models: ent?.card?.models ? [ent.card.models] : undefined,
+      aside: false
     })
   } else {
+    // 总余额 = 签到额度（今天会清零的那部分）+ 固定额度（不会清零的那部分）。
     const spare = permanentQuota + dailyQuota
-    // 站点只给「还剩多少」，没有「一共多少 / 已用多少」。这种余额用 balance 表达，
-    // 不要拿 amount/limit 硬凑——那会被算成「已用 100%」。
+    // 只有真的存在当天额度时才提「会清零」那半句，否则「其中 0 额度今日有效」很怪。
+    const parts = []
+    if (dailyQuota > 0) parts.push(fmt(dailyQuota) + ' 额度今日有效，次日清零')
+    if (permanentQuota > 0) parts.push(fmt(permanentQuota) + ' 额度长期保留')
     windows.push({
-      name: '当前额度',
+      name: '总余额',
       balance: spare,
       unit: '额度',
-      display: fmt(spare) + ' 额度 · ' + money(usdOfQuota(spare, perUsd)),
+      display: fmt(spare) + ' 额度' + (parts.length ? ' · 其中 ' + parts.join('；') : ''),
       resetsAt,
       aside: false
     })
   }
 
-  // 2. 今日签到额度：只当天有效。开卡期间额度不消耗，所以这两段都降为附带信息，
-  //    免得让人以为「今天的额度正在被扣」。
-  const note = unlimited ? ' · 开卡期间不消耗' : ''
+  // 2. 今日签到额度：只当天有效，次日清零。开卡期间不消耗。
   if (dailyQuota > 0) {
     windows.push({
       name: '今日签到额度',
@@ -258,10 +263,18 @@ export function buildUsage({ user, usageValue, products, style, quotaPerUsd: rat
       resetsAt,
       span: 86400,
       aside: unlimited,
-      display: fmt(dailyQuota) + ' 额度 · ' + money(usdOfQuota(dailyQuota, perUsd)) + ' · 今日有效' + note
+      display:
+        fmt(dailyQuota) +
+        ' 额度 · 今日有效，次日未用完清零' +
+        (unlimited ? ' · 开卡期间不消耗' : '')
     })
   } else if (signed) {
-    windows.push({ name: '今日签到额度', display: '已签到，今天的签到额度已用完', resetsAt, span: 86400 })
+    windows.push({
+      name: '今日签到额度',
+      display: '今日签到额度已用完（次日 0 点重置）',
+      resetsAt,
+      span: 86400
+    })
   } else {
     windows.push({
       name: '今日签到额度',
@@ -271,30 +284,38 @@ export function buildUsage({ user, usageValue, products, style, quotaPerUsd: rat
     })
   }
 
-  // 3. 固定额度：长期保留，开卡期间不消耗
+  // 3. 固定额度：注册 / 邀请 / 兑换得来的，长期保留，开卡期间不消耗。
   windows.push({
     name: '固定额度',
     balance: permanentQuota,
     unit: '额度',
     aside: unlimited,
-    display: fmt(permanentQuota) + ' 额度 · ' + money(usdOfQuota(permanentQuota, perUsd)) + note
+    display: fmt(permanentQuota) + ' 额度 · 长期保留，不会过期' + (unlimited ? ' · 开卡期间不消耗' : '')
   })
 
-  // 4. 套餐详情（有卡才显示）
-  if (ent) {
-    const bits = []
-    if (ent.cardType) bits.push(ent.cardName || ent.card?.name || ent.cardType)
-    if (ent.endsAt) bits.push('至 ' + dateOnly(ent.endsAt))
-    if (ent.card?.models) bits.push(ent.card.models)
-    // 按次数计的卡：把今天还剩多少次说清楚
-    if (ent.mode === 'daily_calls' && ent.dailyRemaining !== null) {
-      bits.push('今日还剩 ' + fmt(ent.dailyRemaining) + ' 次')
-    } else if (ent.mode === 'total_calls' && ent.totalRemaining !== null) {
-      bits.push('还剩 ' + fmt(ent.totalRemaining) + ' 次')
-    }
-    if (ent.queuedCount > 0) bits.push('待生效 ' + ent.queuedCount + ' 张')
-    windows.push({ name: '当前套餐', display: bits.join(' · ') || ent.mode, aside: true })
-  } else if (vip) {
+  // 4. 专属模型套餐：不是全模型卡的话，把「只覆盖哪些模型」单独说清楚。
+  const scope = String(ent?.card?.models || '')
+  if (ent && scope && scope !== '全模型') {
+    windows.push({ name: '套餐适用范围', display: '仅限 ' + scope, aside: true })
+  }
+
+  // 5. 次数卡：按次记账，不是不限量，剩余次数要说出来。
+  if (ent?.mode === 'daily_calls' && ent.dailyRemaining !== null) {
+    windows.push({
+      name: '今日剩余次数',
+      display: fmt(ent.dailyRemaining) + ' 次 · 次日 0 点重置',
+      resetsAt,
+      aside: false
+    })
+  } else if (ent?.mode === 'total_calls' && ent.totalRemaining !== null) {
+    windows.push({ name: '剩余次数', display: fmt(ent.totalRemaining) + ' 次', aside: false })
+  }
+  if (ent?.queuedCount > 0) {
+    windows.push({ name: '排队中的套餐', display: '待生效 ' + ent.queuedCount + ' 张', aside: true })
+  }
+
+  // 6. VIP：没卡也会显示，说明签到能翻倍。
+  if (!ent && vip) {
     windows.push({
       name: 'VIP 权益',
       display: '签到可得 5 倍额度' + (user?.vipExpiresAt ? ' · 至 ' + dateOnly(user.vipExpiresAt) : ''),
@@ -302,20 +323,23 @@ export function buildUsage({ user, usageValue, products, style, quotaPerUsd: rat
     })
   }
 
-  // 5. 能买什么（顺手把「哪种额度能跑哪些模型」说清楚）
-  const buys = (products || []).filter((p) => p && p.productId && !p.soldOut)
-  if (buys.length) {
-    const week = buys.find((p) => String(p.productId).includes('week'))
-    const month = buys.find((p) => String(p.productId).includes('month') && String(p.category) === 'all-model')
-    const names = [week?.name, month?.name].filter(Boolean)
-    windows.push({
-      name: '开通不限额度',
-      display: (names.length ? names.join(' / ') : buys.length + ' 种套餐') + ' · 开卡后额度不消耗',
-      aside: true
-    })
+  // 7. 本月中断 / 超时 / 上游审查拦截的额度自动领回（默认关，开了才请求）。
+  if (compensation) {
+    const amount = compensationAmount(compensation)
+    if (compensation.claimed) {
+      windows.push({
+        name: '额度领回',
+        display: amount > 0 ? '已领回 ' + fmt(amount) + ' 额度' : compensation.message || '已领取',
+        aside: true
+      })
+    } else if (amount > 0) {
+      windows.push({ name: '额度领回', display: '有 ' + fmt(amount) + ' 额度可领回', aside: true })
+    } else if (compensation.message) {
+      windows.push({ name: '额度领回', display: compensation.message, aside: true })
+    }
   }
 
-  // 6. 这个月用出多少（站点自己的估算器，读不到就不显示）
+  // 8. 这个月用出多少（站点自己的估算器，读不到就不显示）
   const valueCny = numOr(usageValue?.valueCny)
   if (valueCny > 0) {
     const multiple = numOr(usageValue?.multiple)
@@ -335,10 +359,6 @@ export function buildUsage({ user, usageValue, products, style, quotaPerUsd: rat
   else if (ent?.mode === 'daily_calls' || ent?.mode === 'total_calls') out.plan = ent.cardName || '次数套餐'
   else if (permanentQuota + dailyQuota > 0) out.plan = '按量额度'
   else out.plan = '免费额度'
-
-  // new-api 侧的 quota 是另一本账，跟这里的两段式额度口径不同（开卡期间还会
-  // 保持不变），两本都摆出来只会互相打脸，所以不进卡片。
-  void totalQuota
   return out
 }
 
@@ -372,22 +392,10 @@ function usageHook(shared) {
     } catch {
       usageValue = null
     }
-    let products = shared.products
-    if (!products) {
-      try {
-        products = await getProducts({ fetch: shared.fetch })
-        shared.products = products
-      } catch {
-        products = []
-      }
-    }
-
     return buildUsage({
       user,
       usageValue,
-      products,
-      style: shared.opts.error_style,
-      quotaPerUsd: shared.opts.quota_per_usd
+      style: shared.opts.error_style
     })
   }
 }
@@ -396,6 +404,27 @@ function usageHook(shared) {
 
 function isAlreadySigned(text) {
   return /今天已经签到|已签到|already (signed|checked)|今日已签/i.test(String(text || ''))
+}
+
+// 开了「自动领回」之后，签到完顺带核对一次并领掉。这里绝不能让整次签到失败：
+// 领不到只是少一件事，签到本身已经成功了。
+async function claimIfEnabled(shared, cookie) {
+  if (shared.opts.claim_compensation !== true) return null
+  try {
+    const status = await getCompensation(cookie, { fetch: shared.fetch })
+    if (!hasCompensation(status)) {
+      return { claimed: false, message: '本月没有可领回的额度' }
+    }
+    const claim = await claimCompensation(cookie, { fetch: shared.fetch })
+    const amount = compensationAmount(claim) || compensationAmount(status)
+    if (claim?.ok === false) {
+      return { claimed: false, message: claim.message || '可领回额度领取失败' }
+    }
+    return { claimed: true, amount, message: claim.message }
+  } catch (error) {
+    if (isSignInError(error)) return { claimed: false, message: '登录已过期，没能核对可领回额度' }
+    return { claimed: false, message: '核对可领回额度失败：' + explain(error, shared.opts.error_style) }
+  }
 }
 
 function checkinHook(shared) {
@@ -414,7 +443,10 @@ function checkinHook(shared) {
     try {
       r = await siteSignIn(cookie, { fetch: shared.fetch })
     } catch (error) {
-      if (isAlreadySigned(error?.message)) return { outcome: 'done', message: '今天已经签到过了' }
+      if (isAlreadySigned(error?.message)) {
+        const extra = await claimIfEnabled(shared, cookie)
+        return { outcome: 'done', message: joinNotes('今天已经签到过了', extra) }
+      }
       if (isSignInError(error)) {
         throw Object.assign(new Error(explain(error, shared.opts.error_style)), { signIn: 'expired' })
       }
@@ -424,16 +456,54 @@ function checkinHook(shared) {
     // 站点的信封是 {success, message, data:{bonus}}：签到成功的奖励额度在 data.bonus
     const bonus = numOr(r?.data?.bonus)
     const message = String(r?.message || '')
+    const extra = await claimIfEnabled(shared, cookie)
     if (r?.ok === false) {
-      if (isAlreadySigned(message)) return { outcome: 'done', message: '今天已经签到过了' }
+      if (isAlreadySigned(message)) return { outcome: 'done', message: joinNotes('今天已经签到过了', extra) }
       return { outcome: 'failed', message: message || '签到失败' }
     }
-    if (isAlreadySigned(message) && !bonus) return { outcome: 'done', message: '今天已经签到过了' }
+    if (isAlreadySigned(message) && !bonus) {
+      return { outcome: 'done', message: joinNotes('今天已经签到过了', extra) }
+    }
     const notes = []
     if (bonus > 0) notes.push('签到 +' + fmt(bonus) + ' 额度')
     if (message && !/签到成功/.test(message)) notes.push(message)
-    if (bonus > 0) return { outcome: 'claimed', credit: bonus, message: notes.join(' · ') }
-    return { outcome: 'done', message: notes.join(' · ') || message || '签到完成' }
+    const text = joinNotes(notes.join(' · '), extra)
+    if (bonus > 0) return { outcome: 'claimed', credit: bonus, message: text }
+    return { outcome: 'done', message: text || message || '签到完成' }
+  }
+}
+
+// 把「签到结果」和「领回结果」拼成一句话，空的就跳过。
+function joinNotes(text, extra) {
+  const bits = [text]
+  if (extra) {
+    if (extra.claimed) {
+      bits.push(extra.amount > 0 ? '领回 ' + fmt(extra.amount) + ' 额度' : extra.message || '已领回额度')
+    } else {
+      bits.push(extra.message)
+    }
+  }
+  return bits.filter(Boolean).join(' · ')
+}
+
+// ---------------------------------------------------------------- 续期
+//
+// 站点没有 refresh token：会话就是一个 HttpOnly Cookie，续期只有两条路——
+// 一是拿存下来的账号密码重新登录换一张新票，二是让浏览器配置目录里那台
+// 「记住登录」的浏览器继续用同一份 Cookie。
+//
+// magpie 在会话快到点时会调这里。返回新 Cookie 就静默换掉，用户什么都不用做；
+// 没法续期时抛错，magpie 会保留原来的登录态（不会因此把人踢下线）。
+function refreshHook(shared) {
+  return async function refresh(auth) {
+    const meta = auth?.metadata || {}
+    const username = String(meta.username || '').trim()
+    const password = String(meta.password || '')
+    // 没存密码（比如浏览器登录）就没法换新票，原样留着，等真过期再让用户处理。
+    if (!username || !password) return undefined
+    const resp = await login(username, password, { fetch: shared.fetch })
+    if (!resp.cookie) throw new Error('续期失败：站点没返回会话')
+    return { access: resp.cookie, expires: 0 }
   }
 }
 
@@ -572,23 +642,22 @@ async function seanPlugin(input = {}, options = {}) {
     browser: options?.browserModule ?? browserDefault,
     referral: makeReferralReader(input, opts.referralFallback),
     fetch: send,
-    products: null,
     catalog: CATALOG,
     baked() {
-      return buildModels(CATALOG.models, { quotaPerUsd: opts.quota_per_usd, base: BASE })
+      return buildModels(CATALOG.models, { base: BASE })
     },
     // 实时价格表：网关优先，前端那份兜底，都拿不到就交给内置快照
     async liveModels() {
       if (opts.live_pricing === false) return null
       try {
         const rows = await listPricing(BASE, { fetch: send })
-        if (rows.length) return buildModels(rows, { quotaPerUsd: opts.quota_per_usd, base: BASE })
+        if (rows.length) return buildModels(rows, { base: BASE })
       } catch {
         /* 往下试 */
       }
       try {
         const rows = await listFrontPricing({ fetch: send })
-        if (rows.length) return buildModels(rows, { quotaPerUsd: opts.quota_per_usd, base: BASE })
+        if (rows.length) return buildModels(rows, { base: BASE })
       } catch {
         /* 用内置快照 */
       }
@@ -609,10 +678,11 @@ async function seanPlugin(input = {}, options = {}) {
             '开着的时候，登录页会用带邀请码的地址打开，新用户从那里注册；关掉就用普通注册页。默认开。'
         },
         {
-          key: 'quota_per_usd',
-          default: DEFAULT_QUOTA_PER_USD,
-          label: '多少额度算 1 美元',
-          description: '站点按 0.1 美元 = 400 额度记账，也就是 4000 额度 = 1 美元。额度折美元就按这个算。'
+          key: 'claim_compensation',
+          default: false,
+          label: '本月中断、超时与上游审查拦截额度自动领回',
+          description:
+            '开着的时候，每次签到会顺带核对一次本月有没有可领回的额度（线路中断、超时、被上游审查拦掉的那些），有就自动领掉；没有或领不到会说明原因。默认关。'
         }
       ],
       methods: buildMethods(shared),
@@ -627,6 +697,7 @@ async function seanPlugin(input = {}, options = {}) {
         }
       },
       usage: usageHook(shared),
+      refresh: refreshHook(shared),
       checkin: checkinHook(shared),
       action: actionHook(shared)
     },
@@ -659,6 +730,7 @@ export const _internal = {
   configHook,
   modelsHook,
   usageHook,
+  refreshHook,
   checkinHook,
   actionHook,
   bakedModels,

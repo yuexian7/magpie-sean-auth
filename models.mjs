@@ -8,7 +8,7 @@
 //   按次计费：    美元/次      = model_price，额度/次 = model_price × 4000
 //
 // 再折成 Magpie 要的「美元 / 1M tokens」：额度 / 4000 / 1K × 1M = 额度 × 0.25。
-import { BASE, CAP, GROUPS, DEFAULT_QUOTA_PER_USD, numOr, quotaPerUsd } from './api.mjs'
+import { BASE, CAP, GROUPS, DEFAULT_QUOTA_PER_USD, numOr } from './api.mjs'
 import { CATALOG } from './catalog.mjs'
 
 export const NPM = '@ai-sdk/openai-compatible'
@@ -17,16 +17,14 @@ const QUOTA_PER_RATIO = 8
 
 const INPUT_KEYS = ['text', 'image', 'pdf', 'audio', 'video']
 
-// 额度 → 美元/1M tokens。额度是按 1K token 记的，所以 ×1000/1000 = ×1，
-// 但分母是 quota_per_usd，即 quota/rate 美元/1K → ×1000/1000 = 美元/1M。
-function usdPerMillion(quotaPer1K, rate) {
+// 额度 → 美元/1M tokens。汇率固定用站点的 4000 额度 = 1 美元。
+// 额度是按 1K token 记的：q 额度 / 4000 = 美元/1K；magpie 的 cost 是美元/1M，
+// 1K→1M 差 1000 倍要 ×1000，而 q 本身是 1K 的度数，两个 1000 正好抵消，
+// 所以最终就是 q / 4000。
+function usdPerMillion(quotaPer1K) {
   const q = numOr(quotaPer1K)
   if (!q) return 0
-  const perUsd = quotaPerUsd(rate)
-  // 额度是按 1K token 记的：q 额度 / perUsd = 美元/1K。
-  // Magpie 的 cost 是美元/1M，1K→1M 差 1000 倍，所以再 ×1000；
-  // 而 q 本身是 1K 的度数，两个 1000 正好抵消，就剩 q/perUsd。
-  return Math.round((q / perUsd) * 1e6) / 1e6
+  return Math.round((q / DEFAULT_QUOTA_PER_USD) * 1e6) / 1e6
 }
 
 // 按次计费的模型，单次价格（美元）。new-api 的 model_price 本来就是美元，
@@ -64,17 +62,19 @@ export function quotaScopeOf(row) {
   return { key: 'card', label: '需开卡' }
 }
 
-// 标签只放这一条模型特有的信息，不重复 magpie 自己会标的（免费、上下文长度）。
-function tagFor(row, scope, rate) {
+// 标签只放这一条模型特有的信息：它是不是按次计费、一次扣多少额度。
+// 「额度可用 / 需开卡」和倍率都不标——额度范围是套餐的事，价格 magpie 自己会显示。
+//
+// 按次计费的单位是「额度/次」，不是价格倍率：一次调用固定扣这么多额度，
+// 跟按 token 计费那种「每 1K token 多少额度」是两套账，别混在一起看。
+const QUOTA_PER_USD_SITE = 4000
+
+function tagFor(row) {
   if (isFree(row)) return ''
-  const bits = []
-  if (scope.key === 'card') bits.push('需开卡')
-  else bits.push('额度可用')
-  if (row.quotaType === 1) {
-    const quota = Math.round(usdPerCall(row.price) * quotaPerUsd(rate))
-    bits.push('按次 ' + quota + ' 额度')
-  }
-  return bits.join(' · ')
+  if (row.quotaType !== 1) return ''
+  const price = usdPerCall(row.price)
+  const quota = Math.round(price * QUOTA_PER_USD_SITE)
+  return quota > 0 ? '按次 ' + quota + ' 额度' : ''
 }
 
 function modalitiesOf(row, endpoints) {
@@ -99,22 +99,20 @@ function capabilitiesOf(row, endpoints) {
 
 // cost 是 Magpie 展示用的「美元 / 1M tokens」。按次计费的模型没有 token 价，
 // 这里用单次价折算成「每次」的量级，靠 tag 说明是按次。
-export function costOf(row, rate) {
+export function costOf(row) {
   if (row.quotaType === 1) {
     const call = usdPerCall(row.price)
     // 按次计费的模型没有输入/输出之分，两个都放单次价，标签里写明按次。
     return { input: call, output: call, cache: { read: 0, write: 0 } }
   }
-  const input = usdPerMillion(row.ratio * QUOTA_PER_RATIO, rate)
+  const input = usdPerMillion(row.ratio * QUOTA_PER_RATIO)
   const out = Math.round(input * numOr(row.completionRatio, 1) * 1e6) / 1e6
   const cache = Math.round(input * numOr(row.cacheRatio, 1) * 1e6) / 1e6
   return { input, output: out, cache: { read: cache, write: 0 } }
 }
 
 export function toModel(row, options = {}) {
-  const rate = quotaPerUsd(options.quotaPerUsd)
   const endpoints = Array.isArray(row.endpoints) ? row.endpoints : []
-  const scope = quotaScopeOf(row)
   return {
     id: row.id,
     name: row.id,
@@ -122,7 +120,7 @@ export function toModel(row, options = {}) {
     status: 'active',
     headers: {},
     options: {},
-    cost: costOf(row, rate),
+    cost: costOf(row),
     limit: { context: numOr(options.context, 0), output: numOr(options.output, 0) },
     modalities: modalitiesOf(row, endpoints),
     reasoning: !endpoints.includes('embedding'),
@@ -131,7 +129,7 @@ export function toModel(row, options = {}) {
     capabilities: capabilitiesOf(row, endpoints),
     release_date: '',
     variants: {},
-    tag: tagFor(row, scope, rate),
+    tag: tagFor(row),
     free: isFree(row)
   }
 }

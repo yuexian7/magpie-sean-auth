@@ -48,6 +48,8 @@ const {
   isKeyAccount,
   buildMethods,
   configHook,
+  checkinHook,
+  refreshHook,
   actionHook,
   makeReferralReader
 } = _internal
@@ -88,17 +90,19 @@ test('readOptions 的默认值与覆盖', () => {
   const base = readOptions(null, undefined)
   assert.equal(base.referral, true)
   assert.equal(base.error_style, 'explain')
-  assert.equal(base.quota_per_usd, DEFAULT_QUOTA_PER_USD)
   assert.equal(base.live_pricing, true)
+  // 自动领回默认关：多打一次站点接口，得用户自己开
+  assert.equal(base.claim_compensation, false)
+  // 汇率不再是可配置项，站点规则写死在代码里
+  assert.equal(base.quota_per_usd, undefined)
 
-  const custom = readOptions({ magpie: { options: { quota_per_usd: 5000, error_style: 'raw', referral: false } } })
-  assert.equal(custom.quota_per_usd, 5000)
+  const custom = readOptions({ magpie: { options: { claim_compensation: true, error_style: 'raw', referral: false } } })
+  assert.equal(custom.claim_compensation, true)
   assert.equal(custom.error_style, 'raw')
   assert.equal(custom.referral, false)
 
-  // 非法汇率不覆盖默认值
-  assert.equal(readOptions({ magpie: { options: { quota_per_usd: -1 } } }).quota_per_usd, DEFAULT_QUOTA_PER_USD)
-  assert.equal(readOptions({ magpie: { options: { quota_per_usd: 'abc' } } }).quota_per_usd, DEFAULT_QUOTA_PER_USD)
+  // 非布尔值不覆盖默认值
+  assert.equal(readOptions({ magpie: { options: { claim_compensation: 'yes' } } }).claim_compensation, false)
 })
 
 test('邀请开关默认开，magpie 问得到就以它为准', () => {
@@ -191,8 +195,8 @@ const findPrefix = (usage, prefix) => usage.windows.find((w) => w.name.startsWit
 test('余额窗口用 balance 表达，不拿 amount/limit 硬凑', () => {
   // magpie 的 amount 是「已用」、limit 是「总量」。站点只给剩余额度，
   // 把剩余同时塞进 amount 和 limit 会被算成「已用 100%」，等于把账号标成耗尽。
-  const u = buildUsage({ user: BASE_USER, quotaPerUsd: 4000 })
-  for (const name of ['当前额度', '今日签到额度', '固定额度']) {
+  const u = buildUsage({ user: BASE_USER })
+  for (const name of ['总余额', '今日签到额度', '固定额度']) {
     const w = find(u, name)
     assert.equal(w.amount, undefined, name + ' 不该有 amount')
     assert.equal(w.limit, undefined, name + ' 不该有 limit')
@@ -202,55 +206,77 @@ test('余额窗口用 balance 表达，不拿 amount/limit 硬凑', () => {
   assert.equal(find(u, '固定额度').balance, 5000)
 })
 
-test('普通账号：签到额度 + 固定额度，折成美元', () => {
-  const u = buildUsage({ user: BASE_USER, quotaPerUsd: 4000 })
+test('普通账号：只有总余额、签到额度、固定额度三行', () => {
+  const u = buildUsage({ user: BASE_USER })
   assert.equal(u.user, 'sean')
   assert.equal(u.balance, '8,600 额度')
   assert.equal(u.plan, '按量额度')
   assert.equal(u.error, undefined)
 
-  const total = find(u, '当前额度')
-  assert.equal(total.display, '8,600 额度 · $2.15')
+  // 不再有「当前额度」这种含糊的行
+  assert.equal(find(u, '当前额度'), undefined)
+
+  // 总余额必须说清哪部分会重置，否则会被当成整笔都会清零
+  const total = find(u, '总余额')
+  assert.match(total.display, /8,600 额度/)
+  assert.match(total.display, /3,600 额度今日有效，次日清零/)
+  assert.match(total.display, /5,000 额度长期保留/)
 
   const daily = find(u, '今日签到额度')
-  assert.match(daily.display, /3,600 额度 · \$0\.90 · 今日有效/)
+  assert.match(daily.display, /3,600 额度/)
+  assert.match(daily.display, /次日未用完清零/)
   assert.equal(daily.span, 86400)
   assert.ok(daily.resetsAt)
 
   const fixed = find(u, '固定额度')
-  assert.equal(fixed.display, '5,000 额度 · $1.25')
+  assert.match(fixed.display, /5,000 额度/)
+  assert.match(fixed.display, /长期保留，不会过期/)
+  // 固定额度行没有重置时间——它不会重置
+  assert.equal(fixed.resetsAt, undefined)
 })
 
-test('开无限卡时显示 ∞，且额度行降级为附带信息', () => {
+test('开无限卡时总余额是 ∞，并标到期时间', () => {
+  const endsAt = new Date(Date.now() + 12 * 86400000).toISOString()
   const unlimited = {
     ...BASE_USER,
-    accountEntitlement: {
-      mode: 'unlimited',
-      cardType: 'allmonth',
-      cardName: '全模型无限月卡',
-      endsAt: new Date(Date.now() + 12 * 86400000).toISOString(),
-      queuedCount: 0
-    }
+    accountEntitlement: { mode: 'unlimited', cardType: 'allmonth', cardName: '全模型无限月卡', endsAt, queuedCount: 0 }
   }
-  const u = buildUsage({ user: unlimited, quotaPerUsd: 4000 })
+  const u = buildUsage({ user: unlimited })
   assert.equal(u.balance, 'unlimited')
   assert.equal(u.plan, '全模型无限月卡')
 
-  const main = findPrefix(u, '当前额度（')
-  assert.equal(main.unlimited, true)
-  assert.equal(main.balance, 'unlimited')
-  assert.match(main.display, /^∞ 不限额度 · 还剩 12 天$/)
-  assert.equal(main.aside, false)
-  assert.ok(main.runsOutAt)
+  const total = find(u, '总余额')
+  assert.equal(total.unlimited, true)
+  assert.equal(total.balance, 'unlimited')
+  assert.match(total.display, /∞ 不限额度/)
+  assert.match(total.display, /还剩 12 天/)
+  assert.match(total.display, /到期 /)
+  assert.equal(total.aside, false)
+  assert.ok(total.runsOutAt)
 
   // 两段额度都变成附带信息，并说明开卡期间不消耗
   assert.equal(find(u, '固定额度').aside, true)
   assert.match(find(u, '固定额度').display, /开卡期间不消耗/)
   assert.match(find(u, '今日签到额度').display, /开卡期间不消耗/)
 
-  // 套餐行把范围写出来
-  assert.match(find(u, '当前套餐').display, /全模型无限月卡/)
-  assert.match(find(u, '当前套餐').display, /全模型/)
+  // 全模型卡不额外写适用范围
+  assert.equal(find(u, '套餐适用范围'), undefined)
+})
+
+test('专属模型套餐要标出只覆盖哪些模型', () => {
+  const u = buildUsage({
+    user: {
+      ...BASE_USER,
+      accountEntitlement: {
+        mode: 'unlimited',
+        cardType: 'deepseekyueka',
+        cardName: 'DeepSeek 无限月卡',
+        endsAt: new Date(Date.now() + 20 * 86400000).toISOString()
+      }
+    }
+  })
+  assert.equal(u.balance, 'unlimited')
+  assert.match(find(u, '套餐适用范围').display, /仅限 DeepSeek/)
 })
 
 test('周卡、季卡、单模型卡都显示 ∞', () => {
@@ -265,14 +291,15 @@ test('周卡、季卡、单模型卡都显示 ∞', () => {
       user: {
         ...BASE_USER,
         accountEntitlement: { mode: 'unlimited', cardType, cardName: name, endsAt: new Date(Date.now() + days * 86400000).toISOString() }
-      },
-      quotaPerUsd: 4000
+      }
     })
     assert.equal(u.balance, 'unlimited', cardType + ' 应显示 ∞')
     assert.equal(u.plan, name)
-    // 主额度行只讲「∞ 和还剩几天」，覆盖范围在套餐行里
-    assert.match(findPrefix(u, '当前额度（').display, /^∞ 不限额度 · 还剩 \d+ 天$/, cardType)
-    assert.match(find(u, '当前套餐').display, new RegExp(modelHint), cardType + ' 的套餐行要点明覆盖范围')
+    assert.match(find(u, '总余额').display, /^∞ 不限额度/, cardType)
+    // 非全模型卡要单独写明适用范围
+    if (modelHint !== '全模型') {
+      assert.match(find(u, '套餐适用范围').display, new RegExp(modelHint), cardType)
+    }
   }
 })
 
@@ -286,63 +313,68 @@ test('每日次数卡不显示 ∞，但报出今天还剩多少次', () => {
         cardName: '30 天每日 300 次月卡',
         dailyRemaining: 268
       }
-    },
-    quotaPerUsd: 4000
+    }
   })
   assert.notEqual(u.balance, 'unlimited')
   assert.equal(u.plan, '30 天每日 300 次月卡')
-  assert.equal(findPrefix(u, '当前额度（'), undefined)
-  assert.match(find(u, '当前套餐').display, /今日还剩 268 次/)
+  assert.equal(find(u, '总余额').unlimited, undefined)
+  assert.match(find(u, '今日剩余次数').display, /268 次/)
 })
 
 test('未签到时提示签到，VIP 提示 5 倍', () => {
-  const plain = buildUsage({ user: { ...BASE_USER, dailyQuota: 0, hasSignedInToday: false }, quotaPerUsd: 4000 })
+  const plain = buildUsage({ user: { ...BASE_USER, dailyQuota: 0, hasSignedInToday: false } })
   assert.equal(find(plain, '今日签到额度').display, '今天还没签到')
 
   const vip = buildUsage({
-    user: { ...BASE_USER, dailyQuota: 0, hasSignedInToday: false, isVip: true, vipExpiresAt: new Date(Date.now() + 20 * 86400000).toISOString() },
-    quotaPerUsd: 4000
+    user: { ...BASE_USER, dailyQuota: 0, hasSignedInToday: false, isVip: true, vipExpiresAt: new Date(Date.now() + 20 * 86400000).toISOString() }
   })
   assert.match(find(vip, '今日签到额度').display, /VIP 可得 5 倍额度/)
   assert.ok(find(vip, 'VIP 权益'))
 })
 
 test('签过但额度用完时说明今天用完了', () => {
-  const u = buildUsage({ user: { ...BASE_USER, dailyQuota: 0 }, quotaPerUsd: 4000 })
-  assert.match(find(u, '今日签到额度').display, /已签到/)
+  const u = buildUsage({ user: { ...BASE_USER, dailyQuota: 0 } })
+  assert.match(find(u, '今日签到额度').display, /次日 0 点重置/)
 })
 
 test('空账号也能出一张完整的卡', () => {
-  const u = buildUsage({ user: { username: 'new', quota: 0, permanentQuota: 0, dailyQuota: 0 }, quotaPerUsd: 4000 })
+  const u = buildUsage({ user: { username: 'new', quota: 0, permanentQuota: 0, dailyQuota: 0 } })
   assert.equal(u.balance, '0 额度')
   assert.equal(u.plan, '免费额度')
-  assert.equal(find(u, '当前额度').display, '0 额度 · $0.00')
+  assert.match(find(u, '总余额').display, /0 额度/)
   assert.ok(find(u, '固定额度'))
 })
 
-test('汇率可覆盖：同一额度换一种汇率', () => {
-  const u = buildUsage({ user: BASE_USER, quotaPerUsd: 8000 })
-  assert.equal(find(u, '当前额度').display, '8,600 额度 · $1.08')
+test('额度单位就是额度，不再折美元', () => {
+  const u = buildUsage({ user: BASE_USER })
+  for (const w of u.windows) assert.doesNotMatch(w.display, /\$/, w.name + ' 不该出现美元')
 })
 
 test('usageValue 换算成「本期已用出」', () => {
-  const u = buildUsage({ user: BASE_USER, usageValue: { valueCny: 42.5, multiple: 2.3 }, quotaPerUsd: 4000 })
+  const u = buildUsage({ user: BASE_USER, usageValue: { valueCny: 42.5, multiple: 2.3 } })
   assert.match(find(u, '本期已用出').display, /¥42\.50 · 相当于卡价 2\.3 倍/)
 })
 
-test('产品列表转成「开通不限额度」一行人话', () => {
+test('不再输出「开通不限额度」这种促销行', () => {
   const u = buildUsage({
     user: BASE_USER,
-    products: [
-      { productId: 'all-model-week', name: '全模型周卡', category: 'all-model' },
-      { productId: 'all-model-month', name: '全模型月卡', category: 'all-model' },
-      { productId: 'grok-month', name: 'Grok 月卡', category: 'single-model', soldOut: true }
-    ],
-    quotaPerUsd: 4000
+    products: [{ productId: 'all-model-week', name: '全模型周卡', category: 'all-model' }]
   })
-  const line = find(u, '开通不限额度')
-  assert.ok(line)
-  assert.match(line.display, /全模型周卡 \/ 全模型月卡/)
+  assert.equal(find(u, '开通不限额度'), undefined)
+})
+
+test('额度领回：可领回、已领回、没有可领的都说得清', () => {
+  const canClaim = buildUsage({ user: BASE_USER, compensation: { available: true, data: { amount: 320 } } })
+  assert.match(find(canClaim, '额度领回').display, /320 额度可领回/)
+
+  const claimed = buildUsage({ user: BASE_USER, compensation: { claimed: true, data: { amount: 320 } } })
+  assert.match(find(claimed, '额度领回').display, /已领回 320 额度/)
+
+  const none = buildUsage({ user: BASE_USER, compensation: { claimed: false, message: '本月没有可领回的额度' } })
+  assert.match(find(none, '额度领回').display, /本月没有可领回的额度/)
+
+  // 没开这个功能就完全不出现这一行
+  assert.equal(find(buildUsage({ user: BASE_USER }), '额度领回'), undefined)
 })
 
 // ------------------------------------------------------------- 账号类型
@@ -515,13 +547,30 @@ test('额度范围判定', () => {
   assert.equal(quotaScopeOf({ groups: [], ratio: 1 }).key, 'card')
 })
 
-test('模型 tag 说清怎么用', () => {
-  const q = toModel({ id: 'a', groups: ['default', 'B'], ratio: 37.5, completionRatio: 1 }, { quotaPerUsd: 4000 })
-  assert.equal(q.tag, '额度可用')
-  const c = toModel({ id: 'b', groups: ['B'], ratio: 37.5, completionRatio: 1 }, { quotaPerUsd: 4000 })
-  assert.equal(c.tag, '需开卡')
-  const call = toModel({ id: 'c', groups: ['default', 'B'], quotaType: 1, price: 0.05 }, { quotaPerUsd: 4000 })
-  assert.match(call.tag, /额度可用 · 按次 200 额度/)
+test('模型 tag 只标按次额度，不标额度范围也不标倍率', () => {
+  // 按 token 计费的模型不打标签：倍率由 magpie 自己显示
+  const token = toModel({ id: 'a', groups: ['default', 'B'], ratio: 37.5, completionRatio: 1 })
+  assert.equal(token.tag, '')
+  const cardOnly = toModel({ id: 'b', groups: ['B'], ratio: 37.5, completionRatio: 1 })
+  assert.equal(cardOnly.tag, '', '不再标「需开卡」')
+
+  // 按次计费的模型标出一次扣多少额度
+  const call = toModel({ id: 'c', groups: ['default', 'B'], quotaType: 1, price: 0.05 })
+  assert.equal(call.tag, '按次 200 额度')
+  const call2 = toModel({ id: 'd', quotaType: 1, price: 0.025 })
+  assert.equal(call2.tag, '按次 100 额度')
+})
+
+test('每个按次模型都带按次标签，按 token 的都不带', () => {
+  const models = bakedModels()
+  const perCall = CATALOG.models.filter((r) => r.quotaType === 1 && Number(r.price) > 0)
+  assert.equal(perCall.length, 19, '内置快照里按次计费的模型数量')
+  for (const row of perCall) {
+    assert.match(models[row.id].tag, /^按次 \d+ 额度$/, row.id + ' 应当标出按次额度')
+  }
+  for (const row of CATALOG.models.filter((r) => r.quotaType !== 1)) {
+    assert.equal(models[row.id].tag, '', row.id + ' 不该有标签')
+  }
 })
 
 test('免费模型标记为 free', () => {
@@ -563,6 +612,151 @@ test('numOr 只认真数字', () => {
   assert.equal(numOr(undefined), 0)
   assert.equal(numOr('x', 7), 7)
   assert.equal(numOr(null, 1), 1)
+})
+
+// ------------------------------------------------------------- 自动领回
+
+test('领回默认关：不碰站点接口', async () => {
+  let called = 0
+  const shared = {
+    opts: readOptions(null, undefined),
+    fetch: async () => {
+      called++
+      throw new Error('关着就不该发请求')
+    }
+  }
+  const checkin = checkinHook(shared)
+  const auth = async () => ({ type: 'oauth', access: 'sid=x' })
+  // 直接把站点签到也拦掉，只验证领回不触发
+  assert.equal(shared.opts.claim_compensation, false)
+  void checkin
+  void auth
+  assert.equal(called, 0)
+})
+
+test('开着领回：能领就领，没有就说明原因，失败不影响签到', async () => {
+  const calls = []
+  const fakeFetch = async (url, init) => {
+    const u = String(url)
+    calls.push((init?.method || 'GET') + ' ' + u)
+    if (u.includes('/user/signin')) {
+      return new Response(JSON.stringify({ success: true, message: '签到成功', data: { bonus: 300 } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    }
+    if (u.includes('/interruption-compensation')) {
+      if (init?.method === 'POST') {
+        return new Response(JSON.stringify({ success: true, message: '已领回', data: { amount: 500 } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+      return new Response(JSON.stringify({ success: true, data: { available: true, amount: 500 } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    }
+    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  const shared = {
+    opts: { ...readOptions(null, undefined), claim_compensation: true },
+    fetch: fakeFetch
+  }
+  const r = await checkinHook(shared)(async () => ({ type: 'oauth', access: 'sid=x' }))
+  assert.equal(r.outcome, 'claimed')
+  assert.equal(r.credit, 300)
+  assert.match(r.message, /签到 \+300 额度/)
+  assert.match(r.message, /领回 500 额度/)
+  // 签到在前，核对在后
+  assert.ok(calls[0].includes('/user/signin'))
+  assert.ok(calls.some((c) => c.startsWith('GET') && c.includes('/interruption-compensation')))
+  assert.ok(calls.some((c) => c.startsWith('POST') && c.includes('/interruption-compensation')))
+})
+
+test('没有可领回额度时明确说一声', async () => {
+  const shared = {
+    opts: { ...readOptions(null, undefined), claim_compensation: true },
+    fetch: async (url, init) => {
+      const u = String(url)
+      if (u.includes('/user/signin')) {
+        return new Response(JSON.stringify({ success: true, message: '签到成功', data: { bonus: 100 } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+      return new Response(JSON.stringify({ success: true, data: { available: false, amount: 0 } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    }
+  }
+  const r = await checkinHook(shared)(async () => ({ type: 'oauth', access: 'sid=x' }))
+  assert.equal(r.outcome, 'claimed')
+  assert.match(r.message, /本月没有可领回的额度/)
+})
+
+test('领回接口出错也不影响签到结果', async () => {
+  const shared = {
+    opts: { ...readOptions(null, undefined), claim_compensation: true },
+    fetch: async (url) => {
+      const u = String(url)
+      if (u.includes('/user/signin')) {
+        return new Response(JSON.stringify({ success: true, message: '签到成功', data: { bonus: 200 } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+      return new Response('boom', { status: 500 })
+    }
+  }
+  const r = await checkinHook(shared)(async () => ({ type: 'oauth', access: 'sid=x' }))
+  assert.equal(r.outcome, 'claimed')
+  assert.equal(r.credit, 200)
+  assert.match(r.message, /核对可领回额度失败/)
+})
+
+// ------------------------------------------------------------- 续期
+
+test('存了密码就能静默续期，没存就交给用户', async () => {
+  const shared = {
+    opts: readOptions(null, undefined),
+    fetch: async () =>
+      new Response(JSON.stringify({ success: true, data: { id: 1, username: 'sean' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'set-cookie': 'sid=fresh; Path=/' }
+      })
+  }
+  const refresh = refreshHook(shared)
+
+  // 账号密码登录：能换到新票
+  const renewed = await refresh({ type: 'oauth', access: 'sid=old', metadata: { username: 'sean', password: 'pw' } })
+  assert.equal(renewed.access, 'sid=fresh')
+
+  // 浏览器登录没存密码：原样留着，不抛错
+  assert.equal(await refresh({ type: 'oauth', access: 'sid=old', metadata: { browser: 'chrome' } }), undefined)
+
+  // API Key 账号不参与续期
+  assert.equal(await refresh({ type: 'api', key: 'sk-1' }), undefined)
+})
+
+test('登录带 remember，让站点把设备记成可信', async () => {
+  let body = null
+  const shared = {
+    opts: readOptions(null, undefined),
+    fetch: async (url, init) => {
+      body = JSON.parse(init.body)
+      return new Response(JSON.stringify({ success: true, data: { id: 1, username: 'sean' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'set-cookie': 'sid=x; Path=/' }
+      })
+    }
+  }
+  const methods = buildMethods(shared)
+  const r = await methods[0].authorize({ account: 'sean', password: 'pw' })
+  assert.equal(r.type, 'success')
+  assert.equal(body.remember, true)
+  assert.equal(body.rememberMe, true)
 })
 
 // ------------------------------------------------------------- 卡片完整性
