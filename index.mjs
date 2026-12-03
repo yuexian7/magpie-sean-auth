@@ -206,9 +206,11 @@ function dateOnly(value) {
  *   · 注册 / 邀请 / 兑换得来的固定额度长期保留；
  *   · 开周/月卡期间不消耗固定额度，到期原样恢复。
  *
- * 所以卡上只有三行：总余额、今日签到额度、固定额度。总余额和签到额度各自
- * 写明「这一部分会重置」——否则看到「总余额 8600」的人会以为整笔都会清零。
- * 有无限套餐时总余额直接是 ∞，并标出到期时间与适用的模型范围。
+ * 卡上只有两行：今日签到额度、固定额度，各自写明自己那一部分什么时候会重置
+ * （看到「余额 8600」的人容易以为整笔都会在次日清零，其实只有当天签到的
+ * 那部分会清）。总额由卡片顶部的 balance 报出，不再单独做一行「总余额」——
+ * 同一个数在「余额」和「总余额」里各显示一遍就是重复。
+ * 有无限套餐时 balance 是 ∞，另加一行「无限套餐」标出到期时间与适用模型范围。
  */
 export function buildUsage({ user, usageValue, compensation, now = Date.now() }) {
   void usageValue
@@ -222,34 +224,20 @@ export function buildUsage({ user, usageValue, compensation, now = Date.now() })
   const signed = user?.hasSignedInToday === true
   const vip = user?.isVip === true && (!user?.vipExpiresAt || Date.parse(String(user.vipExpiresAt)) > now)
 
-  // 1. 总余额：有无限套餐就是 ∞（标到期时间 + 适用模型），否则两段之和。
+  // 1. 有无限套餐：余额是 ∞，这里只补到期时间与适用的模型范围；没卡就不加这
+  //    一行——顶部的 balance 已经就是「签到额度 + 固定额度」，不再重复一遍。
   if (unlimited) {
     const left = daysLeft(ent?.endsAt, now)
     const tail = left === null ? '' : ' · 还剩 ' + left + ' 天'
     const bits = ['∞ 不限额度' + tail]
     if (ent?.endsAt) bits.push('到期 ' + dateOnly(ent.endsAt))
     windows.push({
-      name: '总余额',
+      name: '无限套餐',
       unlimited: true,
       display: bits.join(' · '),
       balance: 'unlimited',
       ...(ent?.endsAt ? { runsOutAt: String(ent.endsAt) } : {}),
       models: ent?.card?.models ? [ent.card.models] : undefined,
-      aside: false
-    })
-  } else {
-    // 总余额 = 签到额度（今天会清零的那部分）+ 固定额度（不会清零的那部分）。
-    const spare = permanentQuota + dailyQuota
-    // 只有真的存在当天额度时才提「会清零」那半句，否则「其中 0 额度今日有效」很怪。
-    const parts = []
-    if (dailyQuota > 0) parts.push(fmt(dailyQuota) + ' 额度今日有效，次日清零')
-    if (permanentQuota > 0) parts.push(fmt(permanentQuota) + ' 额度长期保留')
-    windows.push({
-      name: '总余额',
-      balance: spare,
-      unit: '额度',
-      display: fmt(spare) + ' 额度' + (parts.length ? ' · 其中 ' + parts.join('；') : ''),
-      resetsAt,
       aside: false
     })
   }
@@ -352,7 +340,8 @@ export function buildUsage({ user, usageValue, compensation, now = Date.now() })
 
   const out = {
     user: user?.username || user?.email || '',
-    balance: unlimited ? 'unlimited' : fmt(permanentQuota + dailyQuota) + ' 额度',
+    // 顶部余额：没卡就是两段之和；开卡时就是 ∞，细节在下面的「无限套餐」行。
+    balance: unlimited ? '∞' : fmt(permanentQuota + dailyQuota) + ' 额度',
     windows
   }
   if (unlimited) out.plan = ent?.cardName || ent?.card?.name || '不限额度套餐'

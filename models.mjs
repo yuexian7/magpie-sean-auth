@@ -10,12 +10,14 @@
 // 再折成 Magpie 要的「美元 / 1M tokens」：额度 / 4000 / 1K × 1M = 额度 × 0.25。
 import { BASE, CAP, GROUPS, DEFAULT_QUOTA_PER_USD, numOr } from './api.mjs'
 import { CATALOG } from './catalog.mjs'
+import { inputKindsOf, isEmbedding, outputKindOf } from './capabilities.mjs'
 
 export const NPM = '@ai-sdk/openai-compatible'
 
 const QUOTA_PER_RATIO = 8
 
-const INPUT_KEYS = ['text', 'image', 'pdf', 'audio', 'video']
+// 生成类模型（生图 / 生视频 / 语音）的模型名后小字。
+const OUTPUT_TAGS = { image: '图像', video: '视频', audio: 'TTS' }
 
 // 额度 → 美元/1M tokens。汇率固定用站点的 4000 额度 = 1 美元。
 // 额度是按 1K token 记的：q 额度 / 4000 = 美元/1K；magpie 的 cost 是美元/1M，
@@ -62,38 +64,49 @@ export function quotaScopeOf(row) {
   return { key: 'card', label: '需开卡' }
 }
 
-// 标签只放这一条模型特有的信息：它是不是按次计费、一次扣多少额度。
-// 「额度可用 / 需开卡」和倍率都不标——额度范围是套餐的事，价格 magpie 自己会显示。
+// 标签只放这一条模型特有的信息：生成类模型说明它是图像/视频/TTS，按次计费
+// 的说明一次扣多少额度。「额度可用 / 需开卡」和倍率都不标——额度范围是套餐
+// 的事，价格 magpie 自己会显示。
 //
 // 按次计费的单位是「额度/次」，不是价格倍率：一次调用固定扣这么多额度，
 // 跟按 token 计费那种「每 1K token 多少额度」是两套账，别混在一起看。
 const QUOTA_PER_USD_SITE = 4000
 
-function tagFor(row) {
-  if (isFree(row)) return ''
-  if (row.quotaType !== 1) return ''
-  const price = usdPerCall(row.price)
-  const quota = Math.round(price * QUOTA_PER_USD_SITE)
-  return quota > 0 ? '按次 ' + quota + ' 额度' : ''
+function tagFor(row, output) {
+  const parts = []
+  const media = OUTPUT_TAGS[output]
+  if (media) parts.push(media)
+  if (!isFree(row) && row.quotaType === 1) {
+    const quota = Math.round(usdPerCall(row.price) * QUOTA_PER_USD_SITE)
+    if (quota > 0) parts.push('按次 ' + quota + ' 额度')
+  }
+  return parts.join(' · ')
 }
 
-function modalitiesOf(row, endpoints) {
-  const input = ['text']
-  if (endpoints.includes('image') || endpoints.includes('embedding')) return { input, output: ['text'] }
-  return { input, output: ['text'] }
+// 输入模态来自 capabilities.mjs：只认供应商自己返回的模态标记；供应商明确
+// 标纯文本就保持纯文本，没给标记也按纯文本处理。绝不按模型官方能力或模型名猜。
+// 输出模态看供应商给的 type / supported_endpoint_types（image-generation /
+// openai-video）。
+function modalitiesOf(row) {
+  const input = inputKindsOf(row)
+  const kind = outputKindOf(row)
+  const output = kind === 'text' ? ['text'] : [kind]
+  return { input, output }
 }
 
-function capabilitiesOf(row, endpoints) {
-  const hasImage = endpoints.includes('image')
-  const hasEmbedding = endpoints.includes('embedding')
-  const perCall = row.quotaType === 1
+function capabilitiesOf(row, modalities) {
+  const has = (k) => modalities.input.includes(k)
+  const out = (k) => modalities.output.includes(k)
+  const embedding = isEmbedding(row)
+  const generates = out('image') || out('video') || out('audio')
   return {
-    temperature: !hasEmbedding,
-    reasoning: !hasEmbedding,
-    attachment: hasImage,
-    toolcall: !hasEmbedding && !hasImage,
-    input: { text: true, image: hasImage, audio: false, video: false, pdf: false },
-    output: { text: true, image: hasImage, audio: false, video: false, pdf: false }
+    temperature: !embedding && !generates,
+    reasoning: !embedding && !generates,
+    attachment: has('image') || has('pdf') || has('audio') || has('video'),
+    toolcall: !embedding && !generates,
+    input: { text: has('text'), image: has('image'), audio: has('audio'), video: has('video'), pdf: has('pdf') },
+    output: { text: out('text'), image: out('image'), audio: out('audio'), video: out('video'), pdf: false },
+    interleaved: false
   }
 }
 
@@ -112,8 +125,11 @@ export function costOf(row) {
 }
 
 export function toModel(row, options = {}) {
-  const endpoints = Array.isArray(row.endpoints) ? row.endpoints : []
-  return {
+  const modalities = modalitiesOf(row)
+  const output = outputKindOf(row)
+  const generates = output !== 'text'
+  const capabilities = capabilitiesOf(row, modalities)
+  const base = {
     id: row.id,
     name: row.id,
     api: { id: row.id, url: options.base || BASE, npm: NPM },
@@ -121,17 +137,25 @@ export function toModel(row, options = {}) {
     headers: {},
     options: {},
     cost: costOf(row),
-    limit: { context: numOr(options.context, 0), output: numOr(options.output, 0) },
-    modalities: modalitiesOf(row, endpoints),
-    reasoning: !endpoints.includes('embedding'),
-    tool_call: !endpoints.includes('embedding') && !endpoints.includes('image'),
-    attachment: endpoints.includes('image'),
-    capabilities: capabilitiesOf(row, endpoints),
+    // 生成类模型（生图/生视频）的 limit 不是 token 数，别硬塞上下文窗口。
+    limit: generates ? { context: 0, output: 0 } : { context: numOr(options.context, 0), output: numOr(options.output, 0) },
+    modalities,
+    reasoning: capabilities.reasoning,
+    tool_call: capabilities.toolcall,
+    attachment: capabilities.attachment,
+    capabilities,
     release_date: '',
     variants: {},
-    tag: tagFor(row),
+    tag: tagFor(row, output),
     free: isFree(row)
   }
+  // 生成类模型要带 provider.npm，magpie 才会把 /v1/images/* 和 /v1/videos/*
+  // 路由到这个插件；视频模型再用 kind 标明是视频。
+  if (generates) {
+    base.provider = { npm: NPM }
+    if (output === 'video') base.kind = 'video'
+  }
+  return base
 }
 
 export function buildModels(rows, options = {}) {

@@ -339,6 +339,31 @@ export async function getSiteConfig(options = {}) {
 //   quota_type  → 1 = 按次，0 = 按 token
 export const QUOTA_PER_RATIO = 8
 
+// 只透传供应商自己给出的能力字段，供 capabilities.mjs 判定输入模态。
+// 不根据 model_name / vendor_id 推测能力——供应商没标就不开。
+function capabilityFieldsOf(row) {
+  const out = {}
+  for (const key of [
+    'input',
+    'input_types',
+    'input_modalities',
+    'inputModalities',
+    'inputs',
+    'modalities',
+    'capabilities',
+    'image_input',
+    'imageInput',
+    'supports_image',
+    'supportsImage',
+    'vision',
+    'attachment',
+    'type'
+  ]) {
+    if (row[key] !== undefined) out[key] = row[key]
+  }
+  return out
+}
+
 export async function listPricing(base, options = {}) {
   const send = options.fetch || fetch
   const url = baseOf(base).replace(/\/v1$/, '') + '/api/pricing'
@@ -362,7 +387,8 @@ export async function listPricing(base, options = {}) {
       completionRatio: numOr(row.completion_ratio, 1) || 1,
       cacheRatio: numOr(row.cache_ratio),
       groups: Array.isArray(row.enable_groups) ? row.enable_groups.map(String) : [],
-      endpoints: Array.isArray(row.supported_endpoint_types) ? row.supported_endpoint_types.map(String) : []
+      endpoints: Array.isArray(row.supported_endpoint_types) ? row.supported_endpoint_types.map(String) : [],
+      ...capabilityFieldsOf(row)
     }))
 }
 
@@ -393,7 +419,8 @@ export async function listFrontPricing(options = {}) {
         completionRatio: 1,
         cacheRatio: 0,
         groups: Array.isArray(row.groups) ? row.groups.map(String) : [],
-        endpoints: []
+        endpoints: [],
+        ...capabilityFieldsOf(row)
       }
     })
 }

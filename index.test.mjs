@@ -24,7 +24,8 @@ import {
   registerUrl,
   usdOfQuota,
   INVITE_CODE,
-  REGISTER_PAGE
+  REGISTER_PAGE,
+  listPricing
 } from './api.mjs'
 import { CATALOG } from './catalog.mjs'
 import {
@@ -32,6 +33,7 @@ import {
   buildModels,
   costOf,
   mergeLists,
+  NPM,
   quotaMatrix,
   quotaScopeOf,
   toModel,
@@ -196,7 +198,7 @@ test('余额窗口用 balance 表达，不拿 amount/limit 硬凑', () => {
   // magpie 的 amount 是「已用」、limit 是「总量」。站点只给剩余额度，
   // 把剩余同时塞进 amount 和 limit 会被算成「已用 100%」，等于把账号标成耗尽。
   const u = buildUsage({ user: BASE_USER })
-  for (const name of ['总余额', '今日签到额度', '固定额度']) {
+  for (const name of ['今日签到额度', '固定额度']) {
     const w = find(u, name)
     assert.equal(w.amount, undefined, name + ' 不该有 amount')
     assert.equal(w.limit, undefined, name + ' 不该有 limit')
@@ -206,7 +208,7 @@ test('余额窗口用 balance 表达，不拿 amount/limit 硬凑', () => {
   assert.equal(find(u, '固定额度').balance, 5000)
 })
 
-test('普通账号：只有总余额、签到额度、固定额度三行', () => {
+test('普通账号：总额只在 balance 报一次，卡上不再有「总余额」行', () => {
   const u = buildUsage({ user: BASE_USER })
   assert.equal(u.user, 'sean')
   assert.equal(u.balance, '8,600 额度')
@@ -216,11 +218,11 @@ test('普通账号：只有总余额、签到额度、固定额度三行', () =>
   // 不再有「当前额度」这种含糊的行
   assert.equal(find(u, '当前额度'), undefined)
 
-  // 总余额必须说清哪部分会重置，否则会被当成整笔都会清零
-  const total = find(u, '总余额')
-  assert.match(total.display, /8,600 额度/)
-  assert.match(total.display, /3,600 额度今日有效，次日清零/)
-  assert.match(total.display, /5,000 额度长期保留/)
+  // 关键回归：总额 8,600 不能既在 balance 又在「总余额」里各显示一遍
+  assert.equal(find(u, '总余额'), undefined, '不能有重复的总余额行')
+  assert.equal(findPrefix(u, '总余额'), undefined)
+  const shown = u.windows.filter((w) => /8,600/.test(w.display || ''))
+  assert.deepEqual(shown, [], '总额只由 balance 报出，窗口里不再重复')
 
   const daily = find(u, '今日签到额度')
   assert.match(daily.display, /3,600 额度/)
@@ -235,24 +237,26 @@ test('普通账号：只有总余额、签到额度、固定额度三行', () =>
   assert.equal(fixed.resetsAt, undefined)
 })
 
-test('开无限卡时总余额是 ∞，并标到期时间', () => {
+test('开无限卡时 balance 是 ∞，另有一行说明到期时间', () => {
   const endsAt = new Date(Date.now() + 12 * 86400000).toISOString()
   const unlimited = {
     ...BASE_USER,
     accountEntitlement: { mode: 'unlimited', cardType: 'allmonth', cardName: '全模型无限月卡', endsAt, queuedCount: 0 }
   }
   const u = buildUsage({ user: unlimited })
-  assert.equal(u.balance, 'unlimited')
+  assert.equal(u.balance, '∞')
   assert.equal(u.plan, '全模型无限月卡')
 
-  const total = find(u, '总余额')
-  assert.equal(total.unlimited, true)
-  assert.equal(total.balance, 'unlimited')
-  assert.match(total.display, /∞ 不限额度/)
-  assert.match(total.display, /还剩 12 天/)
-  assert.match(total.display, /到期 /)
-  assert.equal(total.aside, false)
-  assert.ok(total.runsOutAt)
+  const card = find(u, '无限套餐')
+  assert.equal(card.unlimited, true)
+  assert.equal(card.balance, 'unlimited')
+  assert.match(card.display, /∞ 不限额度/)
+  assert.match(card.display, /还剩 12 天/)
+  assert.match(card.display, /到期 /)
+  assert.equal(card.aside, false)
+  assert.ok(card.runsOutAt)
+  // 无限卡的说明行只在有卡时出现，普通账号没有
+  assert.equal(find(buildUsage({ user: BASE_USER }), '无限套餐'), undefined)
 
   // 两段额度都变成附带信息，并说明开卡期间不消耗
   assert.equal(find(u, '固定额度').aside, true)
@@ -275,7 +279,7 @@ test('专属模型套餐要标出只覆盖哪些模型', () => {
       }
     }
   })
-  assert.equal(u.balance, 'unlimited')
+  assert.equal(u.balance, '∞')
   assert.match(find(u, '套餐适用范围').display, /仅限 DeepSeek/)
 })
 
@@ -293,9 +297,9 @@ test('周卡、季卡、单模型卡都显示 ∞', () => {
         accountEntitlement: { mode: 'unlimited', cardType, cardName: name, endsAt: new Date(Date.now() + days * 86400000).toISOString() }
       }
     })
-    assert.equal(u.balance, 'unlimited', cardType + ' 应显示 ∞')
+    assert.equal(u.balance, '∞', cardType + ' 应显示 ∞')
     assert.equal(u.plan, name)
-    assert.match(find(u, '总余额').display, /^∞ 不限额度/, cardType)
+    assert.match(find(u, '无限套餐').display, /^∞ 不限额度/, cardType)
     // 非全模型卡要单独写明适用范围
     if (modelHint !== '全模型') {
       assert.match(find(u, '套餐适用范围').display, new RegExp(modelHint), cardType)
@@ -315,9 +319,9 @@ test('每日次数卡不显示 ∞，但报出今天还剩多少次', () => {
       }
     }
   })
-  assert.notEqual(u.balance, 'unlimited')
+  assert.notEqual(u.balance, '∞')
   assert.equal(u.plan, '30 天每日 300 次月卡')
-  assert.equal(find(u, '总余额').unlimited, undefined)
+  assert.equal(find(u, '无限套餐'), undefined, '次数卡不是不限量，不该有无限套餐行')
   assert.match(find(u, '今日剩余次数').display, /268 次/)
 })
 
@@ -341,8 +345,9 @@ test('空账号也能出一张完整的卡', () => {
   const u = buildUsage({ user: { username: 'new', quota: 0, permanentQuota: 0, dailyQuota: 0 } })
   assert.equal(u.balance, '0 额度')
   assert.equal(u.plan, '免费额度')
-  assert.match(find(u, '总余额').display, /0 额度/)
   assert.ok(find(u, '固定额度'))
+  // 没有额度也不是靠一行「总余额 0 额度」来说明，balance 已经说了
+  assert.equal(find(u, '总余额'), undefined)
 })
 
 test('额度单位就是额度，不再折美元', () => {
@@ -571,6 +576,114 @@ test('每个按次模型都带按次标签，按 token 的都不带', () => {
   for (const row of CATALOG.models.filter((r) => r.quotaType !== 1)) {
     assert.equal(models[row.id].tag, '', row.id + ' 不该有标签')
   }
+})
+
+test('图片输入只认供应商标记，不按模型官方能力猜', () => {
+  // 即使模型官方支持读图，供应商没给模态标记也必须保持纯文本。
+  for (const id of ['gemini-2.5-flash', 'claude-sonnet-4-5', 'gpt-5.2', 'xiaoen-go']) {
+    const m = toModel({ id })
+    assert.deepEqual(m.modalities.input, ['text'], id + ' 没供应商标记就不能开图片输入')
+    assert.equal(m.capabilities.input.image, false, id)
+    assert.equal(m.attachment, false, id)
+  }
+})
+
+test('供应商明确支持图片输入时才打开', () => {
+  const cases = [
+    { id: 'a', input: ['text', 'image'] },
+    { id: 'b', input_types: ['text', 'image'] },
+    { id: 'c', modalities: { input: ['text', 'image'] } },
+    { id: 'd', capabilities: { input: { text: true, image: true } } },
+    { id: 'e', supports_image: true }
+  ]
+  for (const row of cases) {
+    const m = toModel(row)
+    assert.deepEqual(m.modalities.input, ['text', 'image'], row.id)
+    assert.equal(m.capabilities.input.image, true, row.id)
+    assert.equal(m.attachment, true, row.id)
+    assert.equal(m.tool_call, true, row.id + ' 读图不影响调工具')
+  }
+})
+
+test('供应商明确标纯文本或不支持图片时，覆盖任何模型名猜测', () => {
+  const cases = [
+    { id: 'gemini-2.5-flash', input: ['text'] },
+    { id: 'claude-sonnet-4-5', input_types: ['text'] },
+    { id: 'gpt-5.2', capabilities: { input: { text: true, image: false } } },
+    { id: 'gemini-3-flash', supports_image: false },
+    { id: 'claude-opus-5', attachment: false }
+  ]
+  for (const row of cases) {
+    const m = toModel(row)
+    assert.deepEqual(m.modalities.input, ['text'], row.id)
+    assert.equal(m.capabilities.input.image, false, row.id)
+    assert.equal(m.attachment, false, row.id)
+  }
+
+  // 供应商给了 PDF 但没给图片，就只开 PDF，不顺手把图片也打开。
+  const pdf = toModel({ id: 'gemini-2.5-flash', input: ['text', 'pdf'] })
+  assert.deepEqual(pdf.modalities.input, ['text', 'pdf'])
+  assert.equal(pdf.capabilities.input.image, false)
+  assert.equal(pdf.capabilities.input.pdf, true)
+  assert.equal(pdf.attachment, true)
+})
+
+test('价格接口会保留供应商返回的模态字段', async () => {
+  const fakeFetch = async () =>
+    new Response(
+      JSON.stringify([
+        {
+          model_name: 'vendor-vision',
+          quota_type: 0,
+          model_ratio: 1,
+          model_price: 0,
+          completion_ratio: 1,
+          cache_ratio: 0,
+          enable_groups: ['default'],
+          supported_endpoint_types: ['openai'],
+          input_modalities: ['text', 'image']
+        },
+        {
+          model_name: 'vendor-text',
+          quota_type: 0,
+          model_ratio: 1,
+          model_price: 0,
+          completion_ratio: 1,
+          cache_ratio: 0,
+          enable_groups: ['default'],
+          supported_endpoint_types: ['openai'],
+          capabilities: { input: { text: true, image: false } }
+        }
+      ]),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )
+  const rows = await listPricing('https://speed.toter.me/v1', { fetch: fakeFetch })
+  assert.deepEqual(rows[0].input_modalities, ['text', 'image'])
+  assert.equal(rows[1].capabilities.input.image, false)
+  assert.equal(toModel(rows[0]).capabilities.input.image, true)
+  assert.equal(toModel(rows[1]).capabilities.input.image, false)
+})
+
+test('生图 / 生视频模型按网关 endpoint 认出来', () => {
+  const image = toModel({ id: 'x-imggen', endpoints: ['image-generation'], quotaType: 1, price: 0.05 })
+  assert.deepEqual(image.modalities.output, ['image'])
+  assert.equal(image.capabilities.output.image, true)
+  assert.equal(image.capabilities.output.text, false)
+  assert.equal(image.provider?.npm, NPM, 'magpie 靠 provider.npm 路由 /v1/images/*')
+  assert.equal(image.tool_call, false)
+  assert.match(image.tag, /^图像/)
+
+  const video = toModel({ id: 'x-video', endpoints: ['openai-video'] })
+  assert.deepEqual(video.modalities.output, ['video'])
+  assert.equal(video.capabilities.output.video, true)
+  assert.equal(video.kind, 'video')
+  assert.equal(video.provider?.npm, NPM)
+  assert.match(video.tag, /^视频/)
+
+  // 普通文本模型不带 provider.npm / kind
+  const chat = toModel({ id: 'gpt-5.2', endpoints: ['openai'] })
+  assert.equal(chat.provider, undefined)
+  assert.equal(chat.kind, undefined)
 })
 
 test('免费模型标记为 free', () => {
