@@ -2,7 +2,7 @@
 //
 // 价格来源只有一个：网关的 /api/pricing（new-api 原生），失败时退回前端那份
 // 同源数据，再失败退回 catalog.mjs 的内置快照。三份数据的单位不一样，但换算
-// 关系是确定的（已对着 176 个模型逐个校验过）：
+// 关系是确定的（已对着 163 个模型逐个校验过）：
 //
 //   按 token 计费：额度/1K tokens = model_ratio × 8
 //   按次计费：    美元/次      = model_price，额度/次 = model_price × 4000
@@ -55,7 +55,7 @@ export function groupsOf(row) {
 // 判定顺序很重要：免费 → 固定额度 → 需开卡。
 // 已经验证过 default 是 B 的子集（106 个模型全部同时属于 B），所以
 // 「在 default 里」就等于「签到/固定额度能直接调用」；只在 B 不在 default
-// 的 70 个模型，必须靠开卡才走得到。
+// 的 57 个模型，必须靠开卡才走得到。
 export function quotaScopeOf(row) {
   const groups = Array.isArray(row.groups) ? row.groups : []
   if (isFree(row)) return { key: 'free', label: '免费' }
@@ -172,13 +172,14 @@ export function bakedModels(options = {}) {
   return buildModels(CATALOG.models, options)
 }
 
-// 实时列表和内置快照合并：实时优先，快照里多出来的保留（下架的模型仍然能选，
-// 报错交给网关）。这样接口抖动一次不会让模型列表忽然变少。
+// 实时列表和内置快照的关系：**实时列表是唯一权威**。
+//   · 取到了模型：就只列这些。接口这次没返回的（下架的、改名 / 换 id 的）
+//     一律不再显示；免费标记、价格、倍率、模态等标注也全部按这次返回的数据
+//     重算，绝不把内置快照里过时的模型和价格混进来。
+//   · 实时接口整个取不到（断网 / 关掉 live_pricing）：才退回内置快照兜底。
 export function mergeLists(live, baked) {
-  if (!live || !Object.keys(live).length) return baked
-  const out = { ...baked }
-  for (const [id, model] of Object.entries(live)) out[id] = model
-  return out
+  if (live && Object.keys(live).length) return { ...live }
+  return baked
 }
 
 // 按「额度能不能用」分组，给 README 和用量卡复用。

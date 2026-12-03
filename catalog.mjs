@@ -4,6 +4,9 @@
 //   quotaType 0 = 按 token，ratio 是 model_ratio（额度/1K tokens = ratio × 8）
 //   quotaType 1 = 按次，price 是 model_price（美元/次，额度/次 = price × 4000）
 //   groups 是 enable_groups，决定这个模型吃哪一类额度（见 README 的对照表）
+//
+// 运行时以实时接口为准：这里只是断网 / 关掉 live_pricing 时的兜底，
+// 下架的模型不会因为还留在这里就继续显示。
 
 export const CATALOG = {
   version: 1,
@@ -19,27 +22,14 @@ export const CATALOG = {
   {"id":"agnes/agnes-2.5-flash","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"agnes/agnes-3.0-flash","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"alice","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","default","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"cl/dots-studio/dots-3-note-preview:free","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"cl/google/gemma-4-26b-a4b-it:free","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"cl/google/gemma-4-31b-it:free","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"cl/inclusionai/ling-3.0-flash-fin:free","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"cl/liquid/lfm-2.5-2.6b:free","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"cl/nvidia/nemotron-3-super-120b-a12b:free","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"cl/nvidia/nemotron-3-ultra-550b-a55b:free","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"cl/nvidia/nemotron-3.5-lightning:free","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"cl/poolside/laguna-s-2.1:free","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"cl/thinkingmachines/inkling-small:free","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"cl/thinkingmachines/inkling:free","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"claude-opus-4-5","quotaType":1,"ratio":0,"price":0.05,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","__or_free_accept_20261117","default","gbf","group","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"claude-opus-4-6","quotaType":1,"ratio":0,"price":0.1,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","__or_free_accept_20261117","default","gbf","group","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"claude-opus-5.5","quotaType":1,"ratio":0,"price":0.1,"completionRatio":1,"cacheRatio":0,"groups":["75","99code","A","B","C","default","gbf","group","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"claude-sonnet-4-5","quotaType":1,"ratio":0,"price":0.05,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","__or_free_accept_20261117","default","gbf","group","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"claude-sonnet-4-6","quotaType":0,"ratio":37.5,"price":0,"completionRatio":5,"cacheRatio":0,"groups":["75","A","B","C","__or_free_accept_20261117","default","gbf","group","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"claude-sonnet-5.5","quotaType":0,"ratio":1,"price":0,"completionRatio":5,"cacheRatio":0,"groups":["75","99code","A","B","C","default","gbf","group","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"cline-auto","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["openai"]},
   {"id":"codestral-latest","quotaType":0,"ratio":0.15,"price":0,"completionRatio":3,"cacheRatio":0,"groups":["75","A","B","C","default","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"codestral/codestral-latest","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","default","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"custom-auto","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["openai"]},
   {"id":"deepseek-ai/DeepSeek-V3.2-Exp","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","__or_free_accept_20261117","default","gbf","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"deepseek-r1","quotaType":0,"ratio":0.675,"price":0,"completionRatio":4,"cacheRatio":0,"groups":["75","A","B","C","__or_free_accept_20261117","default","gbf","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"deepseek-v3","quotaType":0,"ratio":0.28,"price":0,"completionRatio":3,"cacheRatio":0.125,"groups":["75","A","B","C","__or_free_accept_20261117","default","gbf","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
@@ -101,7 +91,7 @@ export const CATALOG = {
   {"id":"kimi-k3-race","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","default","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"lumo-lite","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"lumo-max","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"mimo-v2.5-free","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","default","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
+  {"id":"mimo-v2.5-free","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","default","gbf","不限并发"],"endpoints":["openai"]},
   {"id":"minimax-m2.5","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","__or_free_accept_20261117","default","gbf","group","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"minimax-m2.7","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","__or_free_accept_20261117","default","gbf","group","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"minimax-m2.7-highspeed","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","__or_free_accept_20261117","default","gbf","group","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
@@ -125,7 +115,6 @@ export const CATALOG = {
   {"id":"mistral/mistral-vibe-cli-latest","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","default","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"mlcode-auto","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","__or_free_accept_20261117","default","gbf","group","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"muse-glimmer-30b-race","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"nemotron-3-ultra","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"nousfree/auto","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"nousfree/beam-1.0-501b-a23b","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"nousfree/hy4-flash","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
@@ -150,10 +139,7 @@ export const CATALOG = {
   {"id":"openruter/nvidia/nemotron-3-nano-30b-a3b","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","default","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"orcarouter/deepseek-v4-flash","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"orcarouter/hy3","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"poolside/laguna-s-2.1","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"poolside/laguna-xs-2.1","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"poolside/poolside/laguna-s-2.1","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"poolside/poolside/laguna-xs-2.1","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"Prism-ML/Ternary-Bonsai-27B","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","default","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"stepfun-ai/step-3.7-flash","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"tagi-auto","quotaType":1,"ratio":0,"price":0.045,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","__or_free_accept_20261117","default","gbf","group","image","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
@@ -181,8 +167,12 @@ export const CATALOG = {
   {"id":"yingweida/stepfun-ai/step-5-preview","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"yingweida/z-ai/glm-5.3-flash","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"zen/big-pickle","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"zen/mimo-v2.5","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
   {"id":"zen/nemotron-3-ultra","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
-  {"id":"zen/nemotron-3.5-lightning","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]}
+  {"id":"zen/nemotron-3.5-lightning","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]},
+  {"id":"ifm/k2-horizon-375b-a23b","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["C","gbf","不限并发","75","A","B"],"endpoints":["openai"]},
+  {"id":"zen/seaglass-alpha","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["gbf","不限并发","75","A","B","C"],"endpoints":["anthropic","openai","openai-response"]},
+  {"id":"crowllm/k2-horizon-375b-a23b-uncensored","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["不限并发","75","A","B","C","gbf"],"endpoints":["openai"]},
+  {"id":"sandbase/deepseek/deepseek-v4.1-flash","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["不限并发","75","A","B","C","gbf"],"endpoints":["anthropic","openai","openai-response"]},
+  {"id":"zen/hy4-flash","quotaType":0,"ratio":37.5,"price":0,"completionRatio":1,"cacheRatio":0,"groups":["75","A","B","C","gbf","不限并发"],"endpoints":["anthropic","openai","openai-response"]}
   ]
 }

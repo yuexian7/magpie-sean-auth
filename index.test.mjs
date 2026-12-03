@@ -692,11 +692,37 @@ test('免费模型标记为 free', () => {
   assert.equal(models['glm-5.2'].free, false)
 })
 
-test('mergeLists 保留实时列表，快照补漏', () => {
+test('mergeLists 以实时列表为准，实时为空才用快照兜底', () => {
   const baked = { a: { id: 'a' }, b: { id: 'b' } }
-  assert.deepEqual(mergeLists({ a: { id: 'a2' } }, baked), { a: { id: 'a2' }, b: { id: 'b' } })
+  // 实时列表这次没返回的模型（下架的）不再保留
+  assert.deepEqual(mergeLists({ a: { id: 'a2' } }, baked), { a: { id: 'a2' } })
   assert.deepEqual(mergeLists(null, baked), baked)
   assert.deepEqual(mergeLists({}, baked), baked)
+})
+
+test('modelsHook 用实时列表，下架模型与过时标注都不再显示', async () => {
+  const baked = {
+    keep: { id: 'keep', free: true, tag: '按次 999 额度' },
+    gone: { id: 'gone', free: false, tag: '' }
+  }
+  const shared = (live) => ({
+    baked: () => baked,
+    liveModels: async () => live
+  })
+
+  // 实时数据里只剩 keep，且它的免费 / 按次标注都是新值：gone 被删掉，
+  // keep 的标注按实时数据重算，绝不沿用内置快照里的旧标注。
+  const live = { keep: { id: 'keep', free: false, tag: '按次 200 额度' } }
+  const out = await _internal.modelsHook({ models: baked }, {}, shared(live))
+  assert.deepEqual(Object.keys(out), ['keep'])
+  assert.equal(out.keep.free, false)
+  assert.equal(out.keep.tag, '按次 200 额度')
+
+  // 实时接口整个拿不到：退回兜底列表，不清空
+  const fallback = await _internal.modelsHook({ models: { only: { id: 'only' } } }, {}, shared(null))
+  assert.deepEqual(Object.keys(fallback), ['only'])
+  const toBaked = await _internal.modelsHook({}, {}, shared(null))
+  assert.deepEqual(Object.keys(toBaked).sort(), ['gone', 'keep'])
 })
 
 test('网关价格表换成模型：按 token 和按次都对', () => {

@@ -149,10 +149,17 @@ function configHook(cfg, shared) {
 }
 
 async function modelsHook(provider, ctx, shared) {
-  void provider
   void ctx
+  // 兜底列表：宿主已经给过一份就用它（Magpie 会把上一次的列表留在这里），
+  // 否则用插件内置快照。只有在实时接口整个拿不到时才会用到。
+  const fallback =
+    provider?.models && typeof provider.models === 'object' && Object.keys(provider.models).length
+      ? provider.models
+      : shared.baked()
   const live = await shared.liveModels()
-  return mergeLists(live, shared.baked())
+  // 以实时数据为准：接口返回里没有的模型（下架、改名换 id）不再显示，
+  // 免费 / 价格 / 倍率等标注也全部用实时值；拿不到实时数据才退回兜底列表。
+  return mergeLists(live, fallback)
 }
 
 // ---------------------------------------------------------------- 用量
