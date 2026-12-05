@@ -38,7 +38,8 @@ import {
   numOr,
   register,
   registerUrl,
-  signIn as siteSignIn
+  signIn as siteSignIn,
+  syncQuota
 } from './api.mjs'
 import { NPM, bakedModels, buildModels, mergeLists, quotaScopeOf, toModel } from './models.mjs'
 import { CATALOG } from './catalog.mjs'
@@ -358,6 +359,21 @@ export function buildUsage({ user, usageValue, compensation, now = Date.now() })
   return out
 }
 
+// 站点的 /auth/me 里那几项额度是「旧账」：只有 /user/quota/sync?force=1 把网关
+// 最新扣费拉回站点记录时（或签到、购卡这类写操作顺带）它才更新。官网前端每次
+// 打开页面都强制 sync 一次，再用 sync 结果覆盖 /auth/me 的额度字段（前端代码里
+// 的 o(t,e)）；插件在这里照做——否则发多少请求，余额卡上的数字都不动，
+// 每次打开看到的都是同一组数。
+export function mergeSyncedQuota(user, synced) {
+  if (!user || typeof user !== 'object') return user
+  if (!synced || typeof synced !== 'object') return user
+  const out = { ...user }
+  for (const key of ['quota', 'permanentQuota', 'dailyQuota', 'isVip']) {
+    if (synced[key] !== undefined) out[key] = synced[key]
+  }
+  return out
+}
+
 function usageHook(shared) {
   return async function usage(getAuth) {
     const auth = await getAuth()
@@ -371,17 +387,25 @@ function usageHook(shared) {
     const cookie = cookieOf(auth)
     if (!cookie) return { error: '未登录 Sean AI', windows: [] }
 
-    let user
-    try {
-      user = await getMe(cookie, { fetch: shared.fetch })
-    } catch (error) {
-      if (isSignInError(error)) {
-        return { error: explain(error, shared.opts.error_style), signIn: 'expired', windows: [] }
+    // 强制 sync 与读账号并行：sync 把网关最新账本拉回站点，me 给全量账号数据
+    // （含卡状态）。两边各接各的错，谁也不拖垮谁；sync 成功后按前端的做法把
+    // 额度字段覆盖到用户上。sync 拿不到就退回 /auth/me 原样——旧一点总好过不显示。
+    const [me, synced] = await Promise.all([
+      getMe(cookie, { fetch: shared.fetch }).then(
+        (user) => ({ user }),
+        (error) => ({ error })
+      ),
+      syncQuota(cookie, { fetch: shared.fetch }).catch(() => null)
+    ])
+    if (me.error) {
+      if (isSignInError(me.error)) {
+        return { error: explain(me.error, shared.opts.error_style), signIn: 'expired', windows: [] }
       }
-      return { error: explain(error, shared.opts.error_style), windows: [] }
+      return { error: explain(me.error, shared.opts.error_style), windows: [] }
     }
+    const user = mergeSyncedQuota(me.user, synced)
 
-    // 这两样都是锦上添花，拿不到不影响主数据
+    // 锦上添花，拿不到不影响主数据
     let usageValue = null
     try {
       usageValue = await getUsageValue(cookie, { fetch: shared.fetch })
@@ -722,6 +746,7 @@ export const _internal = {
   entitlementOf,
   isUnlimited,
   buildUsage,
+  mergeSyncedQuota,
   buildMethods,
   configHook,
   modelsHook,
