@@ -42,6 +42,7 @@ import {
 
 const {
   buildUsage,
+  mergeSyncedQuota,
   entitlementOf,
   isUnlimited,
   readOptions,
@@ -50,6 +51,7 @@ const {
   isKeyAccount,
   buildMethods,
   configHook,
+  usageHook,
   checkinHook,
   refreshHook,
   actionHook,
@@ -407,6 +409,111 @@ test('未登录时用量卡报未登录', async () => {
   const p = await plugin({}, {})
   const u = await p.auth.usage(async () => null)
   assert.match(u.error, /未登录/)
+})
+
+// ------------------------------------------------------------- 额度实时同步
+
+test('mergeSyncedQuota 只覆盖四项额度，不动其它账号信息', () => {
+  const user = {
+    id: 'u1',
+    username: 'sean',
+    quota: 10800,
+    permanentQuota: 9400,
+    dailyQuota: 1400,
+    hasSignedInToday: true,
+    accountEntitlement: { mode: 'base' }
+  }
+  const out = mergeSyncedQuota(user, {
+    quota: 10400,
+    permanentQuota: 9400,
+    dailyQuota: 1000,
+    isVip: false,
+    rawRemainQuota: 1300000,
+    synced: true
+  })
+  assert.equal(out.quota, 10400)
+  assert.equal(out.dailyQuota, 1000)
+  assert.equal(out.isVip, false)
+  assert.equal(out.hasSignedInToday, true)
+  assert.deepEqual(out.accountEntitlement, { mode: 'base' })
+  // 网关原始值和 sync 标记不进用户对象
+  assert.equal(out.rawRemainQuota, undefined)
+  assert.equal(out.synced, undefined)
+  // sync 拿不到就原样返回
+  assert.equal(mergeSyncedQuota(user, null), user)
+  assert.equal(mergeSyncedQuota(user, undefined), user)
+  // 缺的字段不覆盖
+  const partial = mergeSyncedQuota(user, { quota: 1 })
+  assert.equal(partial.quota, 1)
+  assert.equal(partial.dailyQuota, 1400)
+})
+
+test('用量卡强制同步站点额度，用 sync 结果盖掉 /auth/me 的旧账', async () => {
+  const calls = []
+  const shared = {
+    opts: readOptions(null, undefined),
+    fetch: async (url, init) => {
+      const u = String(url)
+      calls.push((init?.method || 'GET') + ' ' + u)
+      if (u.includes('/auth/me')) {
+        // 站点旧账：网关已经扣掉 400，/auth/me 还停在 10,800
+        return new Response(JSON.stringify({
+          success: true,
+          data: { id: 'u1', username: 'sean', quota: 10800, permanentQuota: 9400, dailyQuota: 1400, hasSignedInToday: true }
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (u.includes('/user/quota/sync')) {
+        // sync 把网关最新账本拉回站点：实际只剩 10,400
+        return new Response(JSON.stringify({
+          success: true,
+          data: { quota: 10400, permanentQuota: 9400, dailyQuota: 1000, isVip: false, rawRemainQuota: 1300000, synced: true }
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+  }
+  const u = await usageHook(shared)(async () => ({ type: 'oauth', access: 'sid=x' }))
+  assert.equal(u.error, undefined)
+  // 卡片用的是 sync 后的数，不是 /auth/me 的旧账
+  assert.equal(u.balance, '10,400 额度')
+  assert.equal(find(u, '今日签到额度').balance, 1000)
+  assert.equal(find(u, '固定额度').balance, 9400)
+  // 必须带 force=1 强制同步，而不是只读旧账
+  assert.ok(calls.some((c) => c.includes('/user/quota/sync') && c.includes('force=1')), '应当强制同步额度')
+})
+
+test('sync 拿不到就退回 /auth/me 原样，卡片照常显示', async () => {
+  const shared = {
+    opts: readOptions(null, undefined),
+    fetch: async (url) => {
+      const u = String(url)
+      if (u.includes('/user/quota/sync')) return new Response('boom', { status: 500 })
+      if (u.includes('/auth/me')) {
+        return new Response(JSON.stringify({
+          success: true,
+          data: { id: 'u1', username: 'sean', quota: 8600, permanentQuota: 5000, dailyQuota: 3600, hasSignedInToday: true }
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+  }
+  const u = await usageHook(shared)(async () => ({ type: 'oauth', access: 'sid=x' }))
+  assert.equal(u.balance, '8,600 额度')
+  assert.equal(find(u, '固定额度').balance, 5000)
+})
+
+test('/auth/me 说登录过期时用量卡照报过期，sync 失败不掩盖', async () => {
+  const shared = {
+    opts: readOptions(null, undefined),
+    fetch: async (url) => {
+      const u = String(url)
+      if (u.includes('/user/quota/sync')) return new Response('boom', { status: 500 })
+      return new Response(JSON.stringify({ success: false, message: '未登录' }), { status: 401 })
+    }
+  }
+  const u = await usageHook(shared)(async () => ({ type: 'oauth', access: 'sid=x' }))
+  assert.equal(u.signIn, 'expired')
+  assert.match(u.error, /登录已过期|未登录/)
 })
 
 test('API Key 账号不能签到', async () => {
