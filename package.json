@@ -1,6 +1,6 @@
 {
   "name": "magpie-sean-auth",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Sean AI（肖恩AI，go.toter.me）订阅：账号密码、浏览器或 API Key 登录，仅按供应商返回的模态标记打开图片输入，按供应商 endpoint 识别生图/生视频输出，固定额度 + 今日签到额度双段用量卡，开卡显示 ∞，额度按 4000:1 折美元，并标明每档额度能用哪些模型。",
   "type": "module",
   "main": "./opencode.mjs",
