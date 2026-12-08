@@ -84,30 +84,51 @@ function firstBool(...values) {
   return null
 }
 
-// 一个模型的输入模态。供应商没标记就只给 text；永远至少有 text。
+// 聊天输入保守默认 text；明确 ASR 必须能接收音频，而不是声明音频输出。
 export function inputKindsOf(row) {
   const explicit = explicitInputs(row)
+  if (outputKindOf(row) === 'transcription') return [...new Set([...(explicit ?? []), 'audio'])]
   if (!explicit || explicit.length === 0) return ['text']
   return explicit.includes('text') ? explicit : ['text', ...explicit]
 }
 
-// 输出模态：'text'（对话）/ 'image'（生图）/ 'video'（生视频）/ 'audio'（语音）。
+// 输出也只读供应商声明；混合 text+audio 仍是聊天，不当成 TTS。
+export function explicitOutputs(row) {
+  return firstKinds(row?.output, row?.output_types, row?.output_modalities,
+    row?.outputModalities, row?.outputs, row?.modalities?.output, row?.capabilities?.output)
+}
+
+// kind 是用途，不等于输出模态：ASR 的真实结果是文本，但不能在聊天列表声明 text。
 export function outputKindOf(row) {
-  const type = String(row?.type || '').toLowerCase()
-  if (type === 'image' || type === 'video' || type === 'audio') return type
+  const type = String(row?.type || '').trim().toLowerCase()
   const eps = endpointsOf(row)
-  if (eps.includes('image-generation')) return 'image'
-  if (eps.includes('openai-video')) return 'video'
+  if (['transcription', 'asr'].includes(type) || eps.includes('/audio/transcriptions')) return 'transcription'
+  if (['embedding', 'embeddings'].includes(type) || eps.includes('embeddings')) return 'embedding'
+  if (['rerank', 'jina-rerank'].includes(type) || eps.includes('jina-rerank')) return 'rerank'
+  if (['speech', 'tts'].includes(type) || eps.includes('/audio/speech')) return 'audio'
+  if (type === 'image' || type === 'image-generation' || eps.includes('image-generation')) return 'image'
+  if (type === 'video' || type === 'openai-video' || eps.includes('openai-video')) return 'video'
+  if (type === 'audio') return 'audio'
+  const outputs = explicitOutputs(row)
+  if (outputs?.length === 1 && ['image', 'video', 'audio'].includes(outputs[0])) return outputs[0]
   return 'text'
+}
+
+export function outputKindsOf(row) {
+  const kind = outputKindOf(row)
+  // PluginServing 把 audio-only 当 TTS；pluginTalks 接受 text/image/video。
+  if (['transcription', 'embedding', 'rerank'].includes(kind)) return []
+  if (kind !== 'text') return [kind]
+  return explicitOutputs(row) ?? ['text']
 }
 
 export function endpointsOf(row) {
   if (!row || typeof row !== 'object') return []
-  if (Array.isArray(row.endpoints)) return row.endpoints.map((x) => String(x))
-  if (Array.isArray(row.supported_endpoint_types)) return row.supported_endpoint_types.map((x) => String(x))
-  return []
+  return [...new Set([row.endpoints, row.supported_endpoint_types]
+    .flatMap((value) => Array.isArray(value) ? value : typeof value === 'string' ? [value] : [])
+    .map((x) => String(x).trim().toLowerCase().replace(/^\/v1(?=\/audio\/)/, '')))]
 }
 
 export function isEmbedding(row) {
-  return endpointsOf(row).includes('embeddings')
+  return outputKindOf(row) === 'embedding'
 }

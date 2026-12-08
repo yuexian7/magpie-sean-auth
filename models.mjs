@@ -10,14 +10,14 @@
 // 再折成 Magpie 要的「美元 / 1M tokens」：额度 / 4000 / 1K × 1M = 额度 × 0.25。
 import { BASE, CAP, GROUPS, DEFAULT_QUOTA_PER_USD, numOr } from './api.mjs'
 import { CATALOG } from './catalog.mjs'
-import { inputKindsOf, isEmbedding, outputKindOf } from './capabilities.mjs'
+import { inputKindsOf, outputKindsOf, outputKindOf } from './capabilities.mjs'
 
 export const NPM = '@ai-sdk/openai-compatible'
 
 const QUOTA_PER_RATIO = 8
 
 // 生成类模型（生图 / 生视频 / 语音）的模型名后小字。
-const OUTPUT_TAGS = { image: '图像', video: '视频', audio: 'TTS' }
+const OUTPUT_TAGS = { image: '图像', video: '视频', audio: 'TTS', transcription: 'ASR', embedding: 'Embedding', rerank: 'Rerank' }
 
 // 额度 → 美元/1M tokens。汇率固定用站点的 4000 额度 = 1 美元。
 // 额度是按 1K token 记的：q 额度 / 4000 = 美元/1K；magpie 的 cost 是美元/1M，
@@ -89,21 +89,19 @@ function tagFor(row, output) {
 // openai-video）。
 function modalitiesOf(row) {
   const input = inputKindsOf(row)
-  const kind = outputKindOf(row)
-  const output = kind === 'text' ? ['text'] : [kind]
+  const output = outputKindsOf(row)
   return { input, output }
 }
 
 function capabilitiesOf(row, modalities) {
   const has = (k) => modalities.input.includes(k)
   const out = (k) => modalities.output.includes(k)
-  const embedding = isEmbedding(row)
-  const generates = out('image') || out('video') || out('audio')
+  const generates = outputKindOf(row) !== 'text'
   return {
-    temperature: !embedding && !generates,
-    reasoning: !embedding && !generates,
+    temperature: !generates,
+    reasoning: !generates,
     attachment: has('image') || has('pdf') || has('audio') || has('video'),
-    toolcall: !embedding && !generates,
+    toolcall: !generates,
     input: { text: has('text'), image: has('image'), audio: has('audio'), video: has('video'), pdf: has('pdf') },
     output: { text: out('text'), image: out('image'), audio: out('audio'), video: out('video'), pdf: false },
     interleaved: false
@@ -124,13 +122,37 @@ export function costOf(row) {
   return { input, output: out, cache: { read: cache, write: 0 } }
 }
 
+// Magpie 从本地 ID 的 catalog.ServesOf 找 ASR/embedding/rerank；别名不能发给供应商。
+function prefixLocalID(id, marker) {
+  const split = id.lastIndexOf('/') + 1
+  return `${id.slice(0, split)}${marker}-${id.slice(split)}`
+}
+
+function localIDOf(row, kind) {
+  const marker = { transcription: 'transcribe', embedding: 'embedding', rerank: 'rerank' }[kind]
+  const id = String(row.id)
+  if (kind === 'text') return id
+  const split = id.lastIndexOf('/') + 1
+  const suffix = id.slice(split).toLowerCase()
+  // catalog 只看最后一个 / 后的名字，并按 rerank → embed → transcribe 判定。
+  const serving = suffix.includes('rerank') ? 'rerank'
+    : suffix.includes('embed') || suffix.startsWith('bge-') || suffix.startsWith('voyage-') ? 'embedding'
+    : suffix.includes('transcribe') || suffix.includes('whisper') ? 'transcription' : null
+  if (serving && serving !== kind) {
+    // 冲突名字编码成纯十六进制，不能把原名里更高优先级的用途关键字带回别名。
+    const encoded = Array.from(id.slice(split), (char) => char.codePointAt(0).toString(16).padStart(6, '0')).join('')
+    return `${id.slice(0, split)}${marker || kind}-${encoded}`
+  }
+  return marker && serving !== kind ? prefixLocalID(id, marker) : id
+}
+
 export function toModel(row, options = {}) {
   const modalities = modalitiesOf(row)
   const output = outputKindOf(row)
   const generates = output !== 'text'
   const capabilities = capabilitiesOf(row, modalities)
   const base = {
-    id: row.id,
+    id: localIDOf(row, output),
     name: row.id,
     api: { id: row.id, url: options.base || BASE, npm: NPM },
     status: 'active',
@@ -153,7 +175,7 @@ export function toModel(row, options = {}) {
   // 路由到这个插件；视频模型再用 kind 标明是视频。
   if (generates) {
     base.provider = { npm: NPM }
-    if (output === 'video') base.kind = 'video'
+    base.kind = output === 'audio' ? 'speech' : output
   }
   return base
 }
@@ -162,7 +184,12 @@ export function buildModels(rows, options = {}) {
   const out = {}
   for (const row of rows || []) {
     if (!row?.id) continue
-    out[row.id] = toModel(row, options)
+    const model = toModel(row, options)
+    // 若供应商恰好有同名原始模型，继续加用途前缀，避免别名覆盖真实模型。
+    while ((out[model.id] && out[model.id].api.id !== row.id) || (model.id !== row.id && rows.some((other) => other?.id === model.id))) {
+      model.id = prefixLocalID(model.id, outputKindOf(row) === 'transcription' ? 'transcribe' : outputKindOf(row))
+    }
+    out[model.id] = model
   }
   return out
 }

@@ -502,7 +502,7 @@ test('sync 拿不到就退回 /auth/me 原样，卡片照常显示', async () =>
   assert.equal(find(u, '固定额度').balance, 5000)
 })
 
-test('/auth/me 说登录过期时用量卡照报过期，sync 失败不掩盖', async () => {
+test('/auth/me 过期时用量卡报错但保留凭据等待续期', async () => {
   const shared = {
     opts: readOptions(null, undefined),
     fetch: async (url) => {
@@ -512,7 +512,8 @@ test('/auth/me 说登录过期时用量卡照报过期，sync 失败不掩盖', 
     }
   }
   const u = await usageHook(shared)(async () => ({ type: 'oauth', access: 'sid=x' }))
-  assert.equal(u.signIn, 'expired')
+  assert.equal(u.signIn, undefined)
+  assert.match(u.error, /保留凭据等待自动续期/)
   assert.match(u.error, /登录已过期|未登录/)
 })
 
@@ -964,7 +965,7 @@ test('领回接口出错也不影响签到结果', async () => {
 
 // ------------------------------------------------------------- 续期
 
-test('存了密码就能静默续期，没存就交给用户', async () => {
+test('兼容旧密码续期，设备不可用时保留有效会话', async () => {
   const shared = {
     opts: readOptions(null, undefined),
     fetch: async () =>
@@ -979,8 +980,10 @@ test('存了密码就能静默续期，没存就交给用户', async () => {
   const renewed = await refresh({ type: 'oauth', access: 'sid=old', metadata: { username: 'sean', password: 'pw' } })
   assert.equal(renewed.access, 'sid=fresh')
 
-  // 浏览器登录没存密码：原样留着，不抛错
-  assert.equal(await refresh({ type: 'oauth', access: 'sid=old', metadata: { browser: 'chrome' } }), undefined)
+  // 可信设备不可用，但旧会话仍有效：延后检查，不错误登出。
+  const browser = await refresh({ type: 'oauth', access: 'sid=old', metadata: { browser: 'chrome' } })
+  assert.equal(browser.access, 'sid=old')
+  assert.ok(browser.expires > Date.now())
 
   // API Key 账号不参与续期
   assert.equal(await refresh({ type: 'api', key: 'sk-1' }), undefined)

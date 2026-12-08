@@ -139,16 +139,28 @@ async function readJson(response) {
   }
 }
 
-function setsCookie(headers) {
+function setCookieLines(headers) {
   const read =
     typeof headers?.getSetCookie === 'function'
       ? headers.getSetCookie()
       : typeof headers?.raw === 'function'
         ? headers.raw()['set-cookie'] || []
         : []
-  return (read || [])
-    .map((line) => String(line).split(';')[0].trim())
-    .filter((pair) => pair && !/^=/.test(pair))
+  return read || []
+}
+
+// 一小时是续期检查周期，不是假定站点会话寿命；更短的服务端 Cookie 到期优先。
+export const SESSION_CHECK_MS = 60 * 60 * 1000
+export const SESSION_REFRESH_LEAD = 5 * 60 * 1000
+export function sessionExpires(lines = [], now = Date.now()) {
+  let expires = now + SESSION_CHECK_MS
+  for (const line of lines) {
+    const maxAge = /;\s*max-age=(-?\d+)/i.exec(line)
+    const date = /;\s*expires=([^;]+)/i.exec(line)
+    const end = maxAge ? now + Number(maxAge[1]) * 1000 : date ? Date.parse(date[1]) : NaN
+    if (Number.isFinite(end) && end > now) expires = Math.min(expires, end)
+  }
+  return expires
 }
 
 function baseOf(base) {
@@ -186,7 +198,9 @@ async function sessionCall(path, { method = 'GET', body, cookie, fetch: send = f
   }
   const json = await readJson(response)
   if (!response.ok) throw new SeanError(response.status, json, 'go.toter.me 返回 ' + response.status)
-  return { json, response, cookies: setsCookie(response.headers) }
+  const lines = setCookieLines(response.headers)
+  const cookies = lines.map((line) => String(line).split(';')[0].trim()).filter((pair) => pair && !/^=/.test(pair))
+  return { json, response, cookies, expires: sessionExpires(lines) }
 }
 
 export function mergeCookies(...lists) {
@@ -205,16 +219,29 @@ export async function login(username, password, options = {}) {
   // remember 让站点把这次登录记成「可信设备」，会话在浏览器关掉之后依然有效。
   // 站点的登录页自己就带这个参数（界面上叫「记住我 / 自动登录」），
   // 不传的话拿到的是只在当前浏览器会话里有效的短票，插件第二天就签不了到了。
-  const { json, cookies, response } = await sessionCall('/auth/login', {
+  const { json, cookies, response, expires } = await sessionCall('/auth/login', {
     method: 'POST',
-    body: { username, password, remember: true, rememberMe: true },
+    body: { username, password, remember: true, rememberMe: true, autoLogin: true },
     query: options.totp ? { totp: options.totp } : undefined,
     fetch: options.fetch,
     signal: options.signal
   })
   const body = unwrap(json)
   if (!body) throw Object.assign(new Error(reasonFor(json?.message) || '登录失败'), { status: response.status })
-  return { user: body, cookie: mergeCookies(cookies) }
+  return { user: body, cookie: mergeCookies(cookies), expires }
+}
+
+// 使用站点发给可信设备的 Cookie 换会话，不读取浏览器密码或其他配置。
+export async function continueRememberedLogin(cookie, options = {}) {
+  const status = await sessionCall('/auth/remembered-login', { cookie, ...options })
+  const data = unwrap(status.json)
+  if (data?.available !== true || data.paused === true) throw new Error('站点未提供可用的可信设备续期')
+  const remembered = mergeCookies(cookie, status.cookies)
+  const result = await sessionCall('/auth/remembered-login/continue', { ...options, cookie: remembered, method: 'POST', body: {} })
+  if (result.json?.success !== true) throw new Error('可信设备续期未成功')
+  const renewed = mergeCookies(remembered, result.cookies)
+  const user = await getMe(renewed, options)
+  return { cookie: renewed, user, expires: result.expires }
 }
 
 export async function register(input, options = {}) {
@@ -344,6 +371,11 @@ export const QUOTA_PER_RATIO = 8
 function capabilityFieldsOf(row) {
   const out = {}
   for (const key of [
+    'output',
+    'output_types',
+    'output_modalities',
+    'outputModalities',
+    'outputs',
     'input',
     'input_types',
     'input_modalities',

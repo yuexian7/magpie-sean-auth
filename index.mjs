@@ -17,6 +17,9 @@ import {
   ORIGIN,
   REGISTER_PAGE,
   SeanError,
+  SESSION_REFRESH_LEAD,
+  sessionExpires,
+  continueRememberedLogin,
   claimCompensation,
   compensationAmount,
   explain,
@@ -145,7 +148,7 @@ function configHook(cfg, shared) {
     name: PROVIDER_NAME,
     npm: NPM,
     api: BASE,
-    models: shared.baked()
+    models: Object.fromEntries(Object.entries(shared.baked()).map(([id, model]) => [id, { ...model, id: model.api?.id || model.id }]))
   }
 }
 
@@ -399,7 +402,7 @@ function usageHook(shared) {
     ])
     if (me.error) {
       if (isSignInError(me.error)) {
-        return { error: explain(me.error, shared.opts.error_style), signIn: 'expired', windows: [] }
+        return { error: explain(me.error, shared.opts.error_style) + '；保留凭据等待自动续期', windows: [] }
       }
       return { error: explain(me.error, shared.opts.error_style), windows: [] }
     }
@@ -468,7 +471,7 @@ function checkinHook(shared) {
         return { outcome: 'done', message: joinNotes('今天已经签到过了', extra) }
       }
       if (isSignInError(error)) {
-        throw Object.assign(new Error(explain(error, shared.opts.error_style)), { signIn: 'expired' })
+        throw new Error(explain(error, shared.opts.error_style) + '；保留凭据等待自动续期')
       }
       return { outcome: 'failed', message: explain(error, shared.opts.error_style) }
     }
@@ -509,21 +512,40 @@ function joinNotes(text, extra) {
 // ---------------------------------------------------------------- 续期
 //
 // 站点没有 refresh token：会话就是一个 HttpOnly Cookie，续期只有两条路——
-// 一是拿存下来的账号密码重新登录换一张新票，二是让浏览器配置目录里那台
-// 「记住登录」的浏览器继续用同一份 Cookie。
+// 优先用可信设备 Cookie 换新会话；旧凭据保存了密码时兼容密码续期。
+// 不为续期打开浏览器，也不读取它保存的密码。
 //
 // magpie 在会话快到点时会调这里。返回新 Cookie 就静默换掉，用户什么都不用做；
 // 没法续期时抛错，magpie 会保留原来的登录态（不会因此把人踢下线）。
 function refreshHook(shared) {
   return async function refresh(auth) {
-    const meta = auth?.metadata || {}
-    const username = String(meta.username || '').trim()
-    const password = String(meta.password || '')
-    // 没存密码（比如浏览器登录）就没法换新票，原样留着，等真过期再让用户处理。
-    if (!username || !password) return undefined
-    const resp = await login(username, password, { fetch: shared.fetch })
+    if (!auth || isKeyAccount(auth)) return undefined
+    const meta = auth.metadata || {}
+    let resp
+    try {
+      resp = await continueRememberedLogin(cookieOf(auth), { fetch: shared.fetch })
+    } catch (deviceError) {
+      // 兼容旧版已保存密码的凭据；新登录不额外保存明文密码。
+      if (meta.username && meta.password) {
+        resp = await login(meta.username, meta.password, { fetch: shared.fetch })
+      } else {
+        // 设备续期不可用时仍验证旧会话。网络故障不等于账号失效。
+        const user = await getMe(cookieOf(auth), { fetch: shared.fetch }).catch((error) => {
+          throw new Error('暂时无法续期：' + explain(error, shared.opts?.error_style))
+        })
+        resp = { user, cookie: cookieOf(auth), expires: sessionExpires() }
+      }
+    }
     if (!resp.cookie) throw new Error('续期失败：站点没返回会话')
-    return { access: resp.cookie, expires: 0 }
+    if (meta.username && resp.user?.username && meta.username !== resp.user.username) {
+      throw new Error('续期账号不匹配，保留原登录态')
+    }
+    return {
+      access: resp.cookie,
+      refresh: '',
+      expires: resp.expires || sessionExpires(),
+      metadata: { ...meta, cookie: resp.cookie, apiKey: resp.user?.apiKey || meta.apiKey || '' }
+    }
   }
 }
 
@@ -571,7 +593,8 @@ function buildMethods(shared) {
         return {
           type: 'success',
           access: resp.cookie,
-          expires: 0,
+          refresh: '',
+          expires: resp.expires || sessionExpires(),
           accountId: describeSignIn(user) || account,
           metadata: {
             username: user.username || account,
@@ -626,7 +649,8 @@ function buildMethods(shared) {
               return {
                 type: 'success',
                 access: result.cookie,
-                expires: 0,
+                refresh: '',
+                expires: sessionExpires(),
                 accountId: describeSignIn(user) || 'sean',
                 metadata: {
                   username: user.username || '',
@@ -707,7 +731,15 @@ async function seanPlugin(input = {}, options = {}) {
       ],
       methods: buildMethods(shared),
       loader: async (getAuth) => {
-        const auth = await getAuth()
+        let auth = await getAuth()
+        // 旧版 expires=0 在宿主永不触发 refresh，首次 loader 读到时迁移调度。
+        if (auth && !isKeyAccount(auth) && !(Number(auth.expires) > 0)) {
+          const next = { ...auth, refresh: '', expires: sessionExpires() }
+          if (typeof input?.client?.auth?.set === 'function') {
+            await input.client.auth.set({ path: { id: PROVIDER_ID }, body: next })
+          }
+          auth = next
+        }
         const cookie = cookieOf(auth)
         const key = apiKeyOf(auth)
         return {
@@ -718,6 +750,8 @@ async function seanPlugin(input = {}, options = {}) {
       },
       usage: usageHook(shared),
       refresh: refreshHook(shared),
+      refreshLead: SESSION_REFRESH_LEAD,
+      keepAlive: true,
       checkin: checkinHook(shared),
       action: actionHook(shared)
     },
