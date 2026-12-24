@@ -962,6 +962,23 @@ test('领回接口出错也不影响签到结果', async () => {
   assert.equal(r.credit, 200)
   assert.match(r.message, /核对可领回额度失败/)
 })
+test('签到活动未开放（404）时返回 inactive，不报失败', async () => {
+  const shared = {
+    opts: readOptions(null, undefined),
+    fetch: async () => new Response(JSON.stringify({ success: false, message: 'Not Found' }), { status: 404, headers: { 'content-type': 'application/json' } })
+  }
+  const r = await checkinHook(shared)(async () => ({ type: 'oauth', access: 'sid=x' }))
+  assert.equal(r.outcome, 'inactive')
+  assert.match(r.message, /暂无签到/)
+})
+test('签到未开启文案返回 inactive', async () => {
+  const shared = {
+    opts: readOptions(null, undefined),
+    fetch: async () => new Response(JSON.stringify({ success: false, message: '签到活动暂未开启' }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  const r = await checkinHook(shared)(async () => ({ type: 'oauth', access: 'sid=x' }))
+  assert.equal(r.outcome, 'inactive')
+})
 
 // ------------------------------------------------------------- 续期
 

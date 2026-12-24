@@ -466,6 +466,9 @@ function checkinHook(shared) {
     try {
       r = await siteSignIn(cookie, { fetch: shared.fetch })
     } catch (error) {
+      if ([404, 405, 410].includes(Number(error?.status))) {
+        return { outcome: 'inactive', message: '暂无签到活动' }
+      }
       if (isAlreadySigned(error?.message)) {
         const extra = await claimIfEnabled(shared, cookie)
         return { outcome: 'done', message: joinNotes('今天已经签到过了', extra) }
@@ -482,6 +485,7 @@ function checkinHook(shared) {
     const extra = await claimIfEnabled(shared, cookie)
     if (r?.ok === false) {
       if (isAlreadySigned(message)) return { outcome: 'done', message: joinNotes('今天已经签到过了', extra) }
+      if (/未开启|未开放|暂未开放|not enabled|inactive/i.test(message)) return { outcome: 'inactive', message: '暂无签到活动' }
       return { outcome: 'failed', message: message || '签到失败' }
     }
     if (isAlreadySigned(message) && !bonus) {

@@ -1,6 +1,6 @@
 {
   "name": "magpie-sean-auth",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Sean AI（肖恩AI，go.toter.me）Magpie / OpenCode 插件：可信设备会话续期、媒体模型分类、额度用量卡与每日签到。",
   "type": "module",
   "main": "./opencode.mjs",
